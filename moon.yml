@@ -1,0 +1,27 @@
+$schema: "https://moonrepo.dev/schemas/project.json"
+
+id: orbit
+layer: application
+language: rust
+
+tasks:
+  check:
+    command: "cargo check --locked --all-targets"
+    options:
+      cache: false
+  fmt:
+    command: "cargo fmt --check"
+    options:
+      cache: false
+  clippy:
+    command: "cargo clippy --locked --all-targets -- -D warnings"
+    options:
+      cache: false
+  test:
+    command: "cargo test --locked"
+    options:
+      cache: false
+  build:
+    command: "cargo build --locked --release"
+    options:
+      cache: false
