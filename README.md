@@ -15,6 +15,33 @@ inbox connection.
 Orbit has no listener, polling loop, desktop controller or automatic installer.
 It ignores message text, commands and session hints in the event.
 
+## Install on macOS or Linux
+
+Each successful [main build](https://github.com/developerinlondon/neutron-orbit/actions/workflows/ci.yml?query=branch%3Amain)
+provides three native executables. Use the one that matches your system.
+
+| System | Artifact |
+| --- | --- |
+| Apple Silicon Mac | `neutron-orbit-macos-arm64` |
+| Intel Mac | `neutron-orbit-macos-x86_64` |
+| Linux x86-64 | `neutron-orbit-linux-x86_64` |
+
+With the GitHub CLI signed in, run these commands in a native Mac terminal.
+On Linux x86-64, set `platform=linux` on the first line.
+
+```sh
+platform=macos
+dest=$(mktemp -d)
+gh run download -R developerinlondon/neutron-orbit -n "neutron-orbit-$platform-$(uname -m)" -D "$dest"
+mkdir -p "$HOME/.local/bin"
+install -m 755 "$dest/neutron-orbit" "$HOME/.local/bin/neutron-orbit"
+"$HOME/.local/bin/neutron-orbit" --help
+```
+
+Add `$HOME/.local/bin` to your PATH to run `neutron-orbit` by name. The Mac
+artifacts are development builds without Apple Developer ID signing or
+notarization. You can also build from source below.
+
 ## Build and test
 
 With the tool versions pinned in `.mise.toml` available, run

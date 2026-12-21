@@ -1,3 +1,10 @@
 [tools]
 rust = "1.100.1"
-"aqua:moonrepo/moon" = "2.6.10"
+
+[tools."github:moonrepo/moon"]
+version = "2.6.10"
+
+[tools."github:moonrepo/moon".platforms]
+linux-x64 = { asset_pattern = "moon_cli-x86_64-unknown-linux-gnu.tar.xz", checksum = "sha256:30f9d112cb25aff4bcaa0752a6a22a31e2c18995514ee80eeda77a9f5989b864" }
+macos-arm64 = { asset_pattern = "moon_cli-aarch64-apple-darwin.tar.xz", checksum = "sha256:15e61ab837d9d8cfc7cabf6815ed5e25c5bb7e88505990a34cc075ec0ae5e026" }
+macos-x64 = { asset_pattern = "moon_cli-x86_64-apple-darwin.tar.xz", checksum = "sha256:1e5a3070cc85d78501ce3f59199c10e1cdbae6f8fe7e261aad04e0c158023a76" }
