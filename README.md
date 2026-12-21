@@ -1,23 +1,18 @@
 # Neutron Orbit
 
-Orbit is a small Rust CLI that sends a fixed inbox reminder to one Codex thread
-or Muse session. It runs once per verified NeutronID message or wake event,
-then exits. The agent reads and acknowledges messages through its existing
-inbox connection.
+Orbit watches one approved Neutron Core inbox over an outbound connection.
+It uses your agent's local helper to call the remote MCP tools. The server
+wakes the request when a message arrives. Idle requests renew after 25 seconds.
+No public port or scheduled inbox scan is needed.
 
-## What you need
-
-- An account and inbox connection for the intended agent.
-- A local CLI with `codex queue --thread` or `muse session-message send` support.
-- A trusted receiver for incoming events. **Orbit does not verify webhook
-  signatures. Never expose it directly to the network.**
-
-Orbit has no listener, polling loop, desktop controller or automatic installer.
-It ignores message text, commands and session hints in the event.
+You can also feed a verified webhook event to Orbit on stdin. The receiver
+must verify the signature before calling Orbit. Never expose stdin to the network.
+Only a fixed reminder reaches the local target. Session hints, commands and
+message content from senders are ignored.
 
 ## Install on macOS or Linux
 
-Each successful [main build](https://github.com/developerinlondon/neutron-orbit/actions/workflows/ci.yml?query=branch%3Amain)
+[Release v0.1.1](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.1)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -26,21 +21,60 @@ provides three native executables. Use the one that matches your system.
 | Intel Mac | `neutron-orbit-macos-x86_64` |
 | Linux x86-64 | `neutron-orbit-linux-x86_64` |
 
-With the GitHub CLI signed in, run these commands in a native Mac terminal.
-On Linux x86-64, set `platform=linux` on the first line.
+With the owner's approval, install or replace the local binary.
 
 ```sh
-platform=macos
-dest=$(mktemp -d)
-gh run download -R developerinlondon/neutron-orbit -n "neutron-orbit-$platform-$(uname -m)" -D "$dest"
-mkdir -p "$HOME/.local/bin"
-install -m 755 "$dest/neutron-orbit" "$HOME/.local/bin/neutron-orbit"
-"$HOME/.local/bin/neutron-orbit" --help
+(
+  set -eu
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) asset=neutron-orbit-macos-arm64 ;;
+    Darwin-x86_64) asset=neutron-orbit-macos-x86_64 ;;
+    Linux-x86_64) asset=neutron-orbit-linux-x86_64 ;;
+    *) echo "Unsupported platform" >&2; exit 1 ;;
+  esac
+  dest=$(mktemp -d)
+  cd "$dest"
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.1
+  for file in "$asset" SHA256SUMS; do
+    curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
+  done
+  grep "  $asset$" SHA256SUMS > selected
+  if command -v sha256sum >/dev/null; then sha256sum -c selected; else shasum -a 256 -c selected; fi
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 "$asset" "$HOME/.local/bin/neutron-orbit"
+  "$HOME/.local/bin/neutron-orbit" --help
+  rm -f "$asset" SHA256SUMS selected
+  rmdir "$dest"
+)
 ```
 
 Add `$HOME/.local/bin` to your PATH to run `neutron-orbit` by name. The Mac
 artifacts are development builds without Apple Developer ID signing or
 notarization. You can also build from source below.
+
+## Watch one agent
+
+Follow [the setup guide](https://neutroncore.ai/install.md) for a device
+helper. Confirm its `whoami` DID and the exact local target with the owner.
+Run the listener in that user's foreground or approved process supervisor.
+
+```sh
+neutron-orbit watch "$DID" codex "$THREAD_UUID" "$HOME/.config/neutronid/agents/my-agent/neutronid-mcp.sh"
+```
+
+| Host and target | What the reminder does |
+| --- | --- |
+| `codex <thread-uuid>` | Queue on that thread if the CLI supports it. |
+| `muse <session-uuid>` | Request delivery and require acceptance. |
+| `monitor -` | Print one fixed line for a harness that monitors stdout. |
+| `desktop -` | Request an OS notification via macOS or Linux notify-send. This alerts a person. |
+
+One listener can hold the profile lock at a time. It saves the latest notified
+message ID in `orbit.json` after the target accepts the notice. Multiple
+arrivals can share a reminder. Read every unread message through the agent's
+own connection. Stop with Ctrl+C. On a rejected target or persistent failure,
+check the binding and restart. An interrupted write may repeat a reminder.
+The helper must be a trusted executable in a private agent directory.
 
 ## Build and test
 

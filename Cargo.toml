@@ -1,10 +1,10 @@
 [package]
 name = "neutron-orbit"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/developerinlondon/neutron-orbit"
-description = "Send a fixed inbox reminder to one locally selected Codex or Muse session"
+description = "Receive Neutron Core inbox notifications for one locally selected agent"
 
 [dependencies]
 anyhow = "1"

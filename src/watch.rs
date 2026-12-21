@@ -1,0 +1,136 @@
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+
+use crate::{MAX_BYTES, NOTICE, deliver};
+
+fn call(helper: &Path, tool: &str, args: Value) -> Result<Value> {
+    let mut child = Command::new(helper)
+        .args(["call", tool, &args.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("could not launch the local agent helper")?;
+    let mut data = Vec::new();
+    let result = child
+        .stdout
+        .take()
+        .context("missing helper output")?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut data);
+    if result.is_err() || data.len() as u64 > MAX_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("invalid helper output");
+    }
+    ensure!(child.wait()?.success(), "agent connection failed");
+    serde_json::from_slice(&data).context("invalid agent response")
+}
+
+fn next_id<'a>(response: &'a Value, did: &str, after: Option<&str>) -> Result<Option<&'a str>> {
+    ensure!(response["recipient"] == did, "unexpected recipient");
+    match response.get("messageId") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(id))
+            if id.len() == 26
+                && id
+                    .bytes()
+                    .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)) =>
+        {
+            Ok((Some(id.as_str()) > after).then_some(id))
+        }
+        _ => bail!("invalid inbox notification"),
+    }
+}
+
+fn lock(dir: &Path) -> Result<File> {
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("orbit.lock"))?;
+    file.try_lock()
+        .context("only one Orbit listener can use this agent profile")?;
+    Ok(file)
+}
+
+pub fn run(did: &str, host: &str, target: &str, helper: &Path) -> Result<()> {
+    ensure!(
+        did.starts_with("did:") && helper.is_absolute(),
+        "expected DID and absolute helper path"
+    );
+    let dir = helper.parent().context("expected a local agent helper")?;
+    let _guard = lock(dir)?;
+    let me = call(helper, "whoami", json!({}))?;
+    ensure!(me["did"] == did, "agent does not match local binding");
+    let binding = json!([did, host, target]);
+    let cursor = dir.join("orbit.json");
+    let mut after = match fs::read(&cursor) {
+        Ok(data) => {
+            let saved: Value = serde_json::from_slice(&data)?;
+            if saved["binding"] == binding {
+                next_id(&saved, did, None)?.map(str::to_owned)
+            } else {
+                None
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let mut failures = 0;
+    loop {
+        let start = Instant::now();
+        let args = json!({"recipient":did, "after":after});
+        let response = match call(helper, "wait_for_message", args) {
+            Ok(value) => value,
+            Err(e) if failures >= 5 => {
+                return Err(e.context("reconnect this agent and restart Orbit"));
+            }
+            Err(_) => {
+                eprintln!("Orbit connection interrupted, retrying");
+                std::thread::sleep(Duration::from_secs(1 << failures));
+                failures += 1;
+                continue;
+            }
+        };
+        let id = next_id(&response, did, after.as_deref())?;
+        failures = 0;
+        if let Some(id) = id {
+            deliver(host, target, NOTICE)?;
+            let saved = json!({"binding":binding, "recipient":did, "messageId":id});
+            let temp = dir.join("orbit.json.tmp");
+            fs::write(&temp, saved.to_string())?;
+            fs::rename(temp, &cursor)?;
+            after = Some(id.to_owned());
+        } else if start.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_unread_id_for_this_agent_can_trigger_a_notice() {
+        let did = "did:web:example.org:me";
+        let id = "01KDAT08FJN86F52M1H0HDHNW1";
+        let event = json!({"recipient":did,"messageId":id,"session":"other"});
+        assert_eq!(next_id(&event, did, None).unwrap(), Some(id));
+        assert_eq!(next_id(&event, did, Some(id)).unwrap(), None);
+        assert!(next_id(&event, "did:web:other", None).is_err());
+        assert!(next_id(&json!({"recipient":did}), did, None).is_err());
+        assert!(next_id(&json!({"recipient":did,"messageId":"fake"}), did, None).is_err());
+        assert_eq!(
+            next_id(&json!({"recipient":did,"messageId":null}), did, None).unwrap(),
+            None
+        );
+    }
+}
