@@ -1,0 +1,12 @@
+[package]
+name = "neutron-orbit"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/developerinlondon/neutron-orbit"
+description = "Send a fixed inbox reminder to one locally selected Codex or Muse session"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+uuid = "1"
