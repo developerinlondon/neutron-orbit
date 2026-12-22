@@ -1,0 +1,130 @@
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use uuid::Uuid;
+
+struct Binding {
+    did: String,
+    host: String,
+    target: String,
+    helper: PathBuf,
+    report: Value,
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+    value[key]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && !s.contains(char::is_control))
+        .with_context(|| format!("missing or invalid {key}"))
+}
+
+fn bindings(config: &Value) -> Result<Vec<Binding>> {
+    let id = Uuid::parse_str(field(config, "id")?)?;
+    let name = field(config, "name")?;
+    ensure!(
+        !id.is_nil() && name.chars().count() <= 64,
+        "invalid machine identity"
+    );
+    let agents = config["agents"].as_array().context("missing agents")?;
+    ensure!((1..=64).contains(&agents.len()), "expected 1 to 64 agents");
+    let mut identities = HashSet::new();
+    let mut profiles = HashSet::new();
+    let mut targets = HashSet::new();
+    let mut result = Vec::new();
+    for row in agents {
+        let did = field(row, "did")?;
+        let host = field(row, "host")?;
+        let target = field(row, "target")?;
+        let helper = PathBuf::from(field(row, "helper")?);
+        ensure!(
+            did.starts_with("did:") && identities.insert(did),
+            "invalid or repeated agent"
+        );
+        ensure!(
+            helper.is_absolute() && profiles.insert(helper.clone()),
+            "use one absolute helper per agent"
+        );
+        ensure!(
+            matches!(host, "codex" | "muse" | "desktop"),
+            "unsupported listener"
+        );
+        crate::validate(host, target)?;
+        if host != "desktop" {
+            ensure!(targets.insert(host), "one identity per CLI harness");
+        }
+        let report = json!({
+            "id": id.to_string(), "name": name, "harness": host,
+            "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH
+        });
+        result.push(Binding {
+            did: did.into(),
+            host: host.into(),
+            target: target.into(),
+            helper,
+            report,
+        });
+    }
+    Ok(result)
+}
+
+pub fn serve(path: &Path) -> Result<()> {
+    ensure!(path.is_absolute(), "use an absolute configuration path");
+    let file = fs::metadata(path)?;
+    ensure!(
+        file.is_file() && file.permissions().mode() & 0o077 == 0,
+        "use a private configuration file (0600)"
+    );
+    let agents = bindings(&serde_json::from_slice(&fs::read(path)?)?)?;
+    let guard = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path.with_extension("lock"))?;
+    guard.try_lock().context("Orbit is already running")?;
+    std::thread::scope(|scope| {
+        for agent in agents {
+            scope.spawn(move || {
+                loop {
+                    if let Err(error) = crate::watch::run(
+                        &agent.did,
+                        &agent.host,
+                        &agent.target,
+                        &agent.helper,
+                        Some(&agent.report),
+                    ) {
+                        eprintln!("{} listener unavailable: {error}", agent.host);
+                    }
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_cli_identity_per_machine_and_no_local_paths_in_reports() {
+        let id = "078b6b42-be69-486c-a1e8-b57e1621d6e0";
+        let mut config = json!({"name":"Studio","id":id,"agents":[
+            {"did":"did:web:a","host":"codex","target":id,"helper":"/private/a"},
+            {"did":"did:web:b","host":"codex","target":id,"helper":"/private/b"}
+        ]});
+        assert!(bindings(&config).is_err());
+        config["agents"][1]["host"] = json!("muse");
+        let agents = bindings(&config).unwrap();
+        assert_eq!(agents[0].report["id"], agents[1].report["id"]);
+        assert!(!agents[0].report.to_string().contains("/private"));
+        config["agents"][1]["did"] = json!("did:web:a");
+        assert!(bindings(&config).is_err());
+    }
+}

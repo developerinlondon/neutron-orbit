@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-use crate::{MAX_BYTES, NOTICE, deliver};
+use crate::{MAX_BYTES, NOTICE, notify};
 
 fn call(helper: &Path, tool: &str, args: Value) -> Result<Value> {
     let mut child = Command::new(helper)
@@ -60,7 +60,13 @@ fn lock(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
-pub fn run(did: &str, host: &str, target: &str, helper: &Path) -> Result<()> {
+pub fn run(
+    did: &str,
+    host: &str,
+    target: &str,
+    helper: &Path,
+    orbit: Option<&Value>,
+) -> Result<()> {
     ensure!(
         did.starts_with("did:") && helper.is_absolute(),
         "expected DID and absolute helper path"
@@ -86,7 +92,10 @@ pub fn run(did: &str, host: &str, target: &str, helper: &Path) -> Result<()> {
     let mut failures = 0;
     loop {
         let start = Instant::now();
-        let args = json!({"recipient":did, "after":after});
+        let mut args = json!({"recipient":did, "after":after});
+        if let Some(report) = orbit {
+            args["orbit"] = report.clone();
+        }
         let response = match call(helper, "wait_for_message", args) {
             Ok(value) => value,
             Err(e) if failures >= 5 => {
@@ -102,7 +111,7 @@ pub fn run(did: &str, host: &str, target: &str, helper: &Path) -> Result<()> {
         let id = next_id(&response, did, after.as_deref())?;
         failures = 0;
         if let Some(id) = id {
-            deliver(host, target, NOTICE)?;
+            notify(host, target, NOTICE, orbit.is_some())?;
             let saved = json!({"binding":binding, "recipient":did, "messageId":id});
             let temp = dir.join("orbit.json.tmp");
             fs::write(&temp, saved.to_string())?;

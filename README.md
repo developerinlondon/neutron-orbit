@@ -1,6 +1,6 @@
 # Neutron Orbit
 
-Orbit watches one approved Neutron Core inbox over an outbound connection.
+Orbit watches approved Neutron Core inboxes over an outbound connection.
 It uses your agent's local helper to call the remote MCP tools. The server
 wakes the request when a message arrives. Idle requests renew after 25 seconds.
 No public port or scheduled inbox scan is needed.
@@ -12,7 +12,7 @@ message content from senders are ignored.
 
 ## Install on macOS or Linux
 
-[Release v0.1.1](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.1)
+[Release v0.1.2](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.2)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -34,7 +34,7 @@ With the owner's approval, install or replace the local binary.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.1
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.2
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -52,7 +52,43 @@ Add `$HOME/.local/bin` to your PATH to run `neutron-orbit` by name. The Mac
 artifacts are development builds without Apple Developer ID signing or
 notarization. You can also build from source below.
 
-## Watch one agent
+## Run one Orbit for your machine account
+
+Use the [device setup guide](https://neutroncore.ai/install.md) for each
+approved agent. In a private directory, create a file named `machine.json`
+with permissions `0600`. Use a fresh UUID from `uuidgen` for this installation.
+Keep that UUID across restarts. Pick a short machine name you are comfortable
+sharing with your organisation. Each agent needs a separate trusted helper.
+
+```json
+{
+  "id": "6821c084-5860-456c-86da-79e081118938",
+  "name": "Studio",
+  "agents": [{
+    "did": "did:web:example.org:org:agent",
+    "host": "codex",
+    "target": "74aa4f65-1221-4376-8155-d68d5cb6e650",
+    "helper": "/home/user/.config/neutronid/agents/studio/neutronid-mcp.sh"
+  }]
+}
+```
+
+Replace the example DID with the result of the helper's `whoami`. Set the
+target to a dedicated local inbox thread. Run
+`neutron-orbit serve /absolute/path/to/machine.json` in the foreground
+or with your user service manager. Reuse that thread across work sessions.
+Serve requests Codex resume the thread when needed. Muse needs a reachable
+session. A successful queue request does not guarantee a model started.
+For human notifications only use `"host": "desktop", "target": "-"`.
+
+The authenticated wait reports the machine UUID, name, operating system,
+architecture, Orbit version and harness to Core. Thread IDs, helper paths
+and conversation history stay local. Orbit accepts one Codex and one Muse
+identity per machine file. Each helper directory has its own lock. After a
+reset, use a fresh machine UUID and ask your owner to reconnect the agent
+in Core once its old listener is offline. Never copy credentials across hosts.
+
+## Watch one agent without reporting a machine
 
 Follow [the setup guide](https://neutroncore.ai/install.md) for a device
 helper. Confirm its `whoami` DID and the exact local target with the owner.
