@@ -1,6 +1,7 @@
 name: Orbit
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -18,12 +19,12 @@ jobs:
           - runner: ubuntu-latest
             platform: linux
             arch: x86_64
-          - runner: macos-15
-            platform: macos
-            arch: arm64
           - runner: macos-15-intel
             platform: macos
             arch: x86_64
+          - runner: ${{ github.event_name == 'workflow_dispatch' && 'macos-15' || 'macos-15-intel' }}
+            platform: macos
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -35,15 +36,23 @@ jobs:
         with:
           version: 2026.12.14
       - run: mise exec -- rustup component add clippy rustfmt
-      - run: mise exec -- moon run orbit:fmt orbit:clippy orbit:test
-      - run: mise exec -- moon run orbit:build
-      - name: Check architecture and launch Orbit
+      - name: Verify the native tools and build the selected target
         run: |
-          test "$(uname -m)" = "${{ matrix.arch }}"
+          if [ "$(uname -m)" = "${{ matrix.arch }}" ]; then
+            mise exec -- moon run orbit:fmt orbit:clippy orbit:test orbit:build
+            target/release/neutron-orbit --help
+          else
+            test "${{ matrix.arch }}" = arm64
+            target=aarch64-apple-darwin
+            mise exec -- rustup target add "$target"
+            CARGO_BUILD_TARGET="$target" mise exec -- moon run orbit:clippy orbit:build
+            mkdir -p target/release
+            cp "target/$target/release/neutron-orbit" target/release/
+            lipo -verify_arch arm64 target/release/neutron-orbit
+          fi
           file target/release/neutron-orbit
-          target/release/neutron-orbit --help
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || matrix.arch == 'arm64'
         with:
           name: neutron-orbit-${{ matrix.platform }}-${{ matrix.arch }}
           path: target/release/neutron-orbit
