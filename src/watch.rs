@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{MAX_BYTES, NOTICE, notify};
 
-fn call(helper: &Path, tool: &str, args: Value) -> Result<Value> {
+pub(crate) fn call(helper: &Path, tool: &str, args: Value) -> Result<Value> {
     let mut child = Command::new(helper)
         .args(["call", tool, &args.to_string()])
         .stdin(Stdio::null())

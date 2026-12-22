@@ -22,6 +22,10 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .with_context(|| format!("missing or invalid {key}"))
 }
 
+pub(crate) fn validate_config(config: &Value) -> Result<()> {
+    bindings(config).map(drop)
+}
+
 fn bindings(config: &Value) -> Result<Vec<Binding>> {
     let id = Uuid::parse_str(field(config, "id")?)?;
     let name = field(config, "name")?;
@@ -30,7 +34,7 @@ fn bindings(config: &Value) -> Result<Vec<Binding>> {
         "invalid machine identity"
     );
     let agents = config["agents"].as_array().context("missing agents")?;
-    ensure!((1..=64).contains(&agents.len()), "expected 1 to 64 agents");
+    ensure!(agents.len() <= 64, "expected up to 64 agents");
     let mut identities = HashSet::new();
     let mut profiles = HashSet::new();
     let mut targets = HashSet::new();

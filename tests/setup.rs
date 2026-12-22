@@ -1,0 +1,217 @@
+use serde_json::{Value, json};
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use uuid::Uuid;
+
+const SESSION: &str = "39d74411-b5ca-418f-beed-7b340cb774e5";
+
+fn write(path: &Path, text: &str, mode: u32) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+struct Fixture {
+    home: PathBuf,
+    bin: PathBuf,
+    config: PathBuf,
+    unit: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let home = std::env::temp_dir().join(format!("Orbit & {}", Uuid::new_v4()));
+        let bin = home.join(".local/bin");
+        let config = home.join(".config/neutron-orbit/machine.json");
+        let unit = if cfg!(target_os = "macos") {
+            home.join("Library/LaunchAgents/ai.neutroncore.orbit.plist")
+        } else {
+            home.join(".config/systemd/user/neutron-orbit.service")
+        };
+        write(&bin.join("id"), "#!/bin/sh\necho 501\n", 0o700);
+        let manager = r#"#!/bin/sh
+echo "$*" >> "$HOME/calls"
+case "$*" in
+  *is-enabled*) test -f "$HOME/enabled" ;;
+  *enable*) : > "$HOME/enabled" ;;
+  *is-active*|print*) test -f "$HOME/running" ;;
+  *start*|bootstrap*) test ! -f "$HOME/fail" && : > "$HOME/running" ;;
+esac
+"#;
+        for program in ["systemctl", "launchctl"] {
+            write(&bin.join(program), manager, 0o700);
+        }
+        symlink(
+            env!("CARGO_BIN_EXE_neutron-orbit"),
+            bin.join("neutron-orbit"),
+        )
+        .unwrap();
+        Self {
+            home,
+            bin,
+            config,
+            unit,
+        }
+    }
+
+    fn helper(&self, name: &str, did: &str) -> PathBuf {
+        let path = self.home.join(name).join("helper");
+        let body =
+            format!("#!/bin/sh\n[ \"$*\" = 'call whoami {{}}' ] && echo '{{\"did\":\"{did}\"}}'\n");
+        write(&path, &body, 0o700);
+        path
+    }
+
+    fn setup(&self, host: &str, target: &str, helper: &Path, expect_success: bool) {
+        let result = Command::new(self.bin.join("neutron-orbit"))
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", &self.bin)
+            .args(["setup", host, target])
+            .arg(helper)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.success(),
+            expect_success,
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    fn config(&self) -> Value {
+        serde_json::from_slice(&fs::read(&self.config).unwrap()).unwrap()
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.home.join("calls")).unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.home).unwrap();
+    }
+}
+
+#[test]
+fn setup_keeps_one_private_machine_and_reloads_only_for_new_bindings() {
+    let fixture = Fixture::new();
+    let helper = fixture.helper("alpha", "did:web:alpha");
+    fixture.setup("codex", SESSION, &helper, true);
+    let initial = fixture.config();
+    let id = Uuid::parse_str(initial["id"].as_str().unwrap()).unwrap();
+    assert_eq!(id.get_version_num(), 4);
+    assert_eq!(initial["agents"][0]["did"], "did:web:alpha");
+    assert_eq!(initial["agents"][0]["helper"], json!(helper));
+    for (path, mode) in [
+        (fixture.config.as_path(), 0o600),
+        (fixture.config.parent().unwrap(), 0o700),
+    ] {
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, mode);
+    }
+    let unit = fs::read_to_string(&fixture.unit).unwrap();
+    if cfg!(target_os = "macos") {
+        assert!(unit.contains("Orbit &amp; "));
+    } else {
+        assert!(unit.contains(
+            "ExecStart=%h/.local/bin/neutron-orbit serve %h/.config/neutron-orbit/machine.json"
+        ));
+    }
+    assert!(fixture.home.join("running").is_file());
+    fixture.setup("codex", SESSION, &helper, true);
+    assert_eq!(fixture.config(), initial);
+    let other = fixture.helper("beta", "did:web:beta");
+    fixture.setup("muse", SESSION, &other, true);
+    let updated = fixture.config();
+    assert_eq!(updated["id"], initial["id"]);
+    assert_eq!(updated["agents"][0], initial["agents"][0]);
+    assert_eq!(updated["agents"][1]["did"], "did:web:beta");
+    let calls = fixture.calls();
+    if cfg!(target_os = "macos") {
+        assert_eq!(calls.matches("bootstrap").count(), 1);
+        assert_eq!(calls.matches("kickstart -k").count(), 1);
+    } else {
+        assert_eq!(calls.matches("daemon-reload").count(), 1);
+        assert_eq!(calls.matches("--user enable ").count(), 1);
+        assert_eq!(calls.matches("--user restart ").count(), 2);
+    }
+}
+
+#[test]
+fn conflicting_targets_helpers_and_identities_leave_the_original_untouched() {
+    let fixture = Fixture::new();
+    let alpha = fixture.helper("alpha", "did:web:alpha");
+    fixture.setup("codex", SESSION, &alpha, true);
+    let original = fs::read(&fixture.config).unwrap();
+    let calls = fixture.calls();
+    fixture.setup("codex", &Uuid::new_v4().to_string(), &alpha, false);
+    fixture.setup("muse", SESSION, &alpha, false);
+    fixture.setup("monitor", "-", &alpha, false);
+    let beta = fixture.helper("beta", "did:web:beta");
+    fixture.setup("codex", SESSION, &beta, false);
+    let changed = fixture.helper("alpha", "did:web:beta");
+    fixture.setup("muse", SESSION, &changed, false);
+    assert_eq!(fs::read(&fixture.config).unwrap(), original);
+    assert_eq!(fixture.calls(), calls);
+}
+
+#[test]
+fn refuses_to_replace_an_unrelated_supervisor() {
+    let fixture = Fixture::new();
+    let helper = fixture.helper("alpha", "did:web:alpha");
+    write(&fixture.unit, "different service", 0o600);
+    fixture.setup("desktop", "-", &helper, false);
+    assert!(!fixture.config.exists());
+    assert_eq!(
+        fs::read_to_string(&fixture.unit).unwrap(),
+        "different service"
+    );
+    assert!(!fixture.home.join("calls").exists());
+}
+
+#[test]
+fn failed_startup_can_be_retried_without_replacing_the_identity() {
+    let fixture = Fixture::new();
+    let helper = fixture.helper("alpha", "did:web:alpha");
+    let fail = fixture.home.join("fail");
+    fs::write(&fail, "").unwrap();
+    fixture.setup("desktop", "-", &helper, false);
+    let initial = fixture.config();
+    fs::remove_file(fail).unwrap();
+    fixture.setup("desktop", "-", &helper, true);
+    assert_eq!(fixture.config(), initial);
+    assert!(fixture.home.join("running").is_file());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_user_unit_requires_an_active_watcher_and_keeps_the_seeded_machine_id() {
+    let fixture = Fixture::new();
+    let helper = fixture.helper("alpha", "did:web:alpha");
+    let unit = "# X-Orbit-Managed\n[Service]\nExecStart=%h/.local/bin/neutron-orbit serve %h/.config/neutron-orbit/machine.json\n";
+    write(&fixture.unit, unit, 0o644);
+    let preseed = json!({"id":SESSION, "name":"Studio", "agents":[], "extra":true});
+    write(&fixture.config, &preseed.to_string(), 0o600);
+    fs::set_permissions(
+        fixture.config.parent().unwrap(),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    fixture.setup("codex", SESSION, &helper, false);
+    assert_eq!(fixture.config(), preseed);
+    fs::write(fixture.home.join("running"), "").unwrap();
+    fixture.setup("codex", SESSION, &helper, true);
+    let config = fixture.config();
+    assert_eq!(config["id"], SESSION);
+    assert_eq!(config["name"], "Studio");
+    assert_eq!(config["extra"], true);
+    assert_eq!(config["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read_to_string(&fixture.unit).unwrap(), unit);
+    assert_eq!(
+        fixture.calls(),
+        "--user is-active --quiet neutron-orbit.path\n".repeat(2)
+    );
+}
