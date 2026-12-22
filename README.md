@@ -12,7 +12,7 @@ message content from senders are ignored.
 
 ## Install on macOS or Linux
 
-[Release v0.1.2](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.2)
+[Release v0.1.3](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.3)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -34,7 +34,7 @@ With the owner's approval, install or replace the local binary.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.2
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.3
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -55,7 +55,15 @@ notarization. You can also build from source below.
 ## Run one Orbit for your machine account
 
 Use the [device setup guide](https://neutroncore.ai/install.md) for each
-approved agent. In a private directory, create a file named `machine.json`
+approved agent. The helper calls `neutron-orbit setup <host> <target> <absolute-helper-path>`
+after approval. Orbit verifies the agent with `whoami`, adds the binding to
+`~/.config/neutron-orbit/machine.json` and uses a systemd user unit on Linux
+or a LaunchAgent on macOS. Repeating setup preserves the machine ID and
+other agents. A conflicting identity or session requires local review.
+
+### Manual configuration
+
+For a custom service manager, create a private file named `machine.json`
 with permissions `0600`. Use a fresh UUID from `uuidgen` for this installation.
 Keep that UUID across restarts. Pick a short machine name you are comfortable
 sharing with your organisation. Each agent needs a separate trusted helper.
@@ -77,7 +85,7 @@ Replace the example DID with the result of the helper's `whoami`. Set the
 target to a dedicated local inbox thread. Run
 `neutron-orbit serve /absolute/path/to/machine.json` in the foreground
 or with your user service manager. Reuse that thread across work sessions.
-Serve requests Codex resume the thread when needed. Muse needs a reachable
+Orbit asks Codex to resume the thread when needed. Muse needs a reachable
 session. A successful queue request does not guarantee a model started.
 For human notifications only use `"host": "desktop", "target": "-"`.
 

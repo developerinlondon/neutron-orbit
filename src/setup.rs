@@ -1,0 +1,324 @@
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::fs::{self, DirBuilder, File};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use uuid::Uuid;
+
+const UNIT: &str = "neutron-orbit.service";
+const LABEL: &str = "ai.neutroncore.orbit";
+const EXEC: &str =
+    "ExecStart=%h/.local/bin/neutron-orbit serve %h/.config/neutron-orbit/machine.json";
+
+fn read(path: &Path, private: bool) -> Result<Option<String>> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        meta.is_file(),
+        "expected a regular file at {}",
+        path.display()
+    );
+    if private {
+        ensure!(
+            meta.permissions().mode() & 0o077 == 0,
+            "machine.json must be private (0600)"
+        );
+    } else {
+        ensure!(
+            meta.permissions().mode() & 0o022 == 0,
+            "unsafe service file permissions"
+        );
+    }
+    Ok(Some(fs::read_to_string(path)?))
+}
+
+fn save(path: &Path, contents: &str, previous: Option<&str>) -> Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result = (|| -> Result<()> {
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        if let Some(old) = previous {
+            ensure!(
+                read(path, true)?.as_deref() == Some(old),
+                "machine configuration changed during setup"
+            );
+            fs::rename(&tmp, path)?;
+        } else {
+            // Do not replace a unit or configuration created by another installer.
+            fs::hard_link(&tmp, path)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() || previous.is_none() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+fn helper_dir(item: &Value) -> Result<&Path> {
+    item["helper"]
+        .as_str()
+        .and_then(|s| Path::new(s).parent())
+        .context("invalid helper path")
+}
+
+fn machine(previous: Option<&str>, binding: Value) -> Result<Option<String>> {
+    let mut config: Value = match previous {
+        Some(text) => serde_json::from_str(text).context("invalid machine.json")?,
+        None => {
+            let id = Uuid::new_v4().to_string();
+            let platform = if cfg!(target_os = "macos") {
+                "Mac"
+            } else {
+                "Linux"
+            };
+            json!({"id":id, "name":format!("{platform} {}", &id[..8]), "agents":[]})
+        }
+    };
+    let agents = config
+        .get_mut("agents")
+        .and_then(Value::as_array_mut)
+        .context("missing agents")?;
+    let mut known = false;
+    for row in agents.iter() {
+        if row["did"] == binding["did"] {
+            ensure!(
+                ["host", "target", "helper"]
+                    .iter()
+                    .all(|key| row[*key] == binding[*key]),
+                "this agent already has a different listener; review machine.json"
+            );
+            known = true;
+        } else {
+            ensure!(
+                helper_dir(row)? != helper_dir(&binding)?,
+                "this helper directory belongs to another agent"
+            );
+        }
+    }
+    if !known {
+        agents.push(binding);
+    }
+    crate::machine::validate_config(&config)?;
+    if known {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{}\n",
+        serde_json::to_string_pretty(&config)?
+    )))
+}
+
+fn systemd_unit() -> String {
+    format!(
+        "[Unit]
+Description=Neutron Orbit inbox listener
+ConditionPathExists=%h/.config/neutron-orbit/machine.json
+
+[Service]
+Type=exec
+Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+{EXEC}
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
+"
+    )
+}
+
+fn launch_agent(home: &str) -> String {
+    let home = home
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>{LABEL}</string>
+<key>ProgramArguments</key><array>
+<string>{home}/.local/bin/neutron-orbit</string>
+<string>serve</string>
+<string>{home}/.config/neutron-orbit/machine.json</string>
+</array>
+<key>EnvironmentVariables</key><dict>
+<key>PATH</key><string>{home}/.local/share/mise/shims:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+</dict>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+</dict></plist>
+"#
+    )
+}
+
+fn command(program: &str, args: &[&str], probe: bool) -> Result<bool> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null());
+    if probe {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    let status = cmd
+        .status()
+        .with_context(|| format!("could not run {program}"))?;
+    ensure!(
+        probe || status.success(),
+        "{program} {} failed",
+        args.join(" ")
+    );
+    Ok(status.success())
+}
+
+fn systemd(new_unit: bool, changed: bool) -> Result<()> {
+    if new_unit {
+        command("systemctl", &["--user", "daemon-reload"], false)?;
+    }
+    if !command(
+        "systemctl",
+        &["--user", "is-enabled", "--quiet", UNIT],
+        true,
+    )? {
+        command("systemctl", &["--user", "enable", UNIT], false)?;
+    }
+    if changed {
+        command("systemctl", &["--user", "restart", UNIT], false)?;
+    } else if !command("systemctl", &["--user", "is-active", "--quiet", UNIT], true)? {
+        command("systemctl", &["--user", "start", UNIT], false)?;
+    }
+    Ok(())
+}
+
+fn launchd(path: &Path, changed: bool) -> Result<()> {
+    let output = Command::new("id").arg("-u").output()?;
+    ensure!(output.status.success(), "could not read local user ID");
+    let uid: u32 = std::str::from_utf8(&output.stdout)?.trim().parse()?;
+    let domain = format!("gui/{uid}");
+    let target = format!("{domain}/{LABEL}");
+    if !command("launchctl", &["print", &target], true)? {
+        let plist = path.to_str().context("invalid LaunchAgent path")?;
+        command("launchctl", &["bootstrap", &domain, plist], false)?;
+    } else if changed {
+        command("launchctl", &["kickstart", "-k", &target], false)?;
+    }
+    Ok(())
+}
+
+fn compatible(existing: &str, expected: &str, mac: bool) -> bool {
+    if mac {
+        return existing == expected;
+    }
+    existing
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "ExecStart")
+        })
+        .eq([EXEC])
+}
+
+pub fn run(host: &str, target: &str, helper: &Path) -> Result<()> {
+    ensure!(
+        matches!(host, "codex" | "muse" | "desktop"),
+        "unsupported listener"
+    );
+    crate::validate(host, target)?;
+    ensure!(
+        helper.is_absolute() && helper.is_file(),
+        "use an absolute helper path"
+    );
+    let mac = cfg!(target_os = "macos");
+    ensure!(
+        mac || cfg!(target_os = "linux"),
+        "unsupported service manager"
+    );
+    let home = std::env::var("HOME")?;
+    let base = Path::new(&home);
+    ensure!(
+        base.is_absolute() && !home.contains(char::is_control) && !home.contains(':'),
+        "invalid HOME directory"
+    );
+    let binary = base.join(".local/bin/neutron-orbit");
+    ensure!(
+        binary.is_file() && binary.metadata()?.permissions().mode() & 0o111 != 0,
+        "install neutron-orbit at ~/.local/bin/neutron-orbit first"
+    );
+    let me = crate::watch::call(helper, "whoami", json!({}))?;
+    let did = me["did"].as_str().context("missing agent DID")?;
+    ensure!(
+        did.starts_with("did:") && did.len() > 4 && !did.contains(char::is_whitespace),
+        "invalid agent DID"
+    );
+    let helper = helper.to_str().context("expected a UTF-8 helper path")?;
+    let binding = json!({"did":did, "host":host, "target":target, "helper":helper});
+    let dir = base.join(".config/neutron-orbit");
+    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    let meta = dir.symlink_metadata()?;
+    ensure!(
+        meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+        "use a private directory for Orbit (0700)"
+    );
+    let guard = File::open(&dir)?;
+    guard.try_lock().context("another Orbit setup is running")?;
+    let path = dir.join("machine.json");
+    let old = read(&path, true)?;
+    let update = machine(old.as_deref(), binding)?;
+
+    let (unit, contents) = if mac {
+        (
+            base.join(format!("Library/LaunchAgents/{LABEL}.plist")),
+            launch_agent(&home),
+        )
+    } else {
+        (base.join(".config/systemd/user").join(UNIT), systemd_unit())
+    };
+    let existing = read(&unit, false)?;
+    let mut managed = false;
+    if let Some(text) = &existing {
+        ensure!(
+            compatible(text, &contents, mac),
+            "a different service already uses {}",
+            unit.display()
+        );
+        managed = !mac && text.lines().any(|line| line.trim() == "# X-Orbit-Managed");
+        if managed {
+            ensure!(
+                command(
+                    "systemctl",
+                    &["--user", "is-active", "--quiet", "neutron-orbit.path"],
+                    true
+                )?,
+                "ask the machine administrator to activate neutron-orbit.path, then repeat setup"
+            );
+        }
+    }
+    if let Some(text) = &update {
+        save(&path, text, old.as_deref())?;
+    }
+    if existing.is_none() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(unit.parent().context("missing service directory")?)?;
+        save(&unit, &contents, None)?;
+    }
+    if mac {
+        launchd(&unit, update.is_some())?;
+    } else if !managed {
+        systemd(existing.is_none(), update.is_some())?;
+    }
+    println!("Orbit configured for {did} on {host}.");
+    Ok(())
+}
