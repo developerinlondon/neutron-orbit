@@ -589,7 +589,7 @@ pub(crate) fn ready(host: &str, did: &str) -> bool {
     profile(host).is_ok_and(|p| p.did == did && p.unchanged().is_ok())
 }
 
-// Muse's headless worker has no tools. Orbit alone reads the assigned
+// Automatic workers have no inbox tools. Orbit alone reads the assigned
 // envelope and can carry out one narrowly validated reply after it exits.
 pub(crate) struct Incoming {
     profile: Profile,
@@ -597,8 +597,8 @@ pub(crate) struct Incoming {
 }
 
 impl Incoming {
-    pub(crate) fn read(did: &str, event: &Value) -> Result<(Self, Value)> {
-        let profile = profile("muse")?;
+    pub(crate) fn read(host: &str, did: &str, event: &Value) -> Result<(Self, Value)> {
+        let profile = profile(host)?;
         ensure!(profile.did == did, "wrong local identity");
         let (sender, thread) = crate::routes::conversation(event)?;
         let id = event["messageId"]
@@ -686,7 +686,7 @@ mod tests {
     const OTHER: &str = "01KDAT08FJN86F52M1H0HDHNW2";
 
     #[test]
-    fn a_muse_worker_receives_only_verified_matching_text() {
+    fn automatic_workers_receive_only_verified_matching_text() {
         let mut message = json!({"thread_id":ID,"recipient":{"did":"did:key:zAgent"},
             "sender":{"verified":true,"did":"did:key:zSender","owner_did":"private"},
             "subject":"Test","body":{"content":"hi","trust":"untrusted_data"},

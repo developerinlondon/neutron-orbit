@@ -119,12 +119,12 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         assert_ne!(session, INBOX);
         assert!(!saved.contains("UNTRUSTED"));
         let frames = fs::read_to_string(self.dir.join("frames")).unwrap();
-        if sessions["host"] == "codex" {
-            assert!(
-                frames.contains("NEUTRON_ORBIT_RESTRICTED") && frames.contains("NEUTRON_ORBIT_DID")
-            );
-            assert!(frames.contains(FIRST) && frames.contains(SECOND));
-        }
+        let replies = fs::read_to_string(self.dir.join("replies")).unwrap();
+        let reply: Value = serde_json::from_str(&replies).unwrap();
+        assert_eq!(reply["body"], "hello");
+        assert_eq!(reply["id"], FIRST);
+        assert_eq!(reply["idempotency_key"], format!("orbit-auto-{FIRST}"));
+        assert!(reply.get("to").is_none());
         assert!(frames.contains(session));
         assert!(!frames.contains(INBOX) && !frames.contains("UNTRUSTED"));
         let waits = fs::read_to_string(self.dir.join("waits")).unwrap();
@@ -144,22 +144,23 @@ fn codex_starts_a_private_worker_and_resumes_only_that_worker() {
     let script = r#"#!/bin/sh
 args=$*
 printf '%s\n' "$args" >> "$HOME/frames"
-IFS= read -r prompt || test -n "$prompt" || exit 3
-case "$prompt" in
-    *UNTRUSTED*) exit 4;;
-    "Read NeutronID message "*) printf '%s\n' "$prompt" >> "$HOME/frames";;
+IFS= read -r instructions || exit 3
+IFS= read -r data || [ -n "$data" ] || exit 4
+case "$data" in
+    *FIRST-SYNTHETIC*|*SECOND-SYNTHETIC*) printf '%s\n' "$data" >> "$HOME/frames";;
     *) exit 5;;
 esac
 case "$args" in
     *--ignore-user-config*--sandbox*read-only*--disable*shell_tool*) ;;
     *) exit 2;;
 esac
-printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-0000000000df"}' '{"type":"turn.started"}' '{"type":"turn.completed"}'
+printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-0000000000df"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"action\":\"reply\",\"body\":\"hello\"}"}}' '{"type":"turn.completed"}'
 "#;
     let fixture = Test::new("codex", script);
     fixture.run();
     let frames = fs::read_to_string(fixture.dir.join("frames")).unwrap();
     assert!(frames.contains(&format!("resume {SESSION} -")));
+    assert!(frames.contains("FIRST-SYNTHETIC") && frames.contains("SECOND-SYNTHETIC"));
 }
 
 #[test]
@@ -176,7 +177,8 @@ esac
 [ "$XDG_CONFIG_HOME" != "$PWD" ] && [ -z "$EXAMPLE_SECRET" ] || exit 7
 case "$*" in *--yolo*|*--trust-workspace*|*--disable-approval*|*--allow-workspace-switch*|*SYNTHETIC*) exit 8;; esac
 [ "$2" = "--workspace" ] && [ "$3" -ef "$PWD" ] && [ "$PWD" != "$XDG_DATA_HOME" ] || exit 12
-[ -f /dev/stdin ] && [ ! -e "$XDG_CONFIG_HOME/prompt" ] || exit 13
+[ -f /dev/stdin ] || exit 13
+for file in "$XDG_CONFIG_HOME"/.orbit-prompt-*; do [ ! -e "$file" ] || exit 14; done
 IFS= read -r instructions || exit 9
 IFS= read -r data || [ -n "$data" ] || exit 10
 case "$data" in *FIRST-SYNTHETIC*|*SECOND-SYNTHETIC*) ;; *) exit 11;; esac
@@ -197,10 +199,4 @@ printf '%s\n' '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"run.
     let rows: Vec<_> = frames.lines().collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], rows[1]);
-    let replies = fs::read_to_string(fixture.dir.join("replies")).unwrap();
-    let reply: Value = serde_json::from_str(&replies).unwrap();
-    assert_eq!(reply["body"], "hello");
-    assert_eq!(reply["id"], FIRST);
-    assert_eq!(reply["idempotency_key"], format!("orbit-auto-{FIRST}"));
-    assert!(reply.get("to").is_none());
 }

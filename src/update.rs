@@ -14,16 +14,6 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-static ACTIVE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-pub(crate) fn executable() -> Result<PathBuf> {
-    // macOS may keep reporting the former staging filename after an in-place rename.
-    if let Some(binary) = ACTIVE.get() {
-        return Ok(binary.clone());
-    }
-    Ok(std::env::current_exe()?)
-}
-
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn now() -> Result<u64> {
@@ -310,7 +300,6 @@ pub(super) fn start(path: &Path, id: Uuid, trial: bool) -> Result<Option<Install
     if trial {
         let install = setup?;
         install.activate(&std::env::current_exe()?)?;
-        let _ = ACTIVE.set(install.binary.clone());
         return Ok(Some(install));
     }
     let Ok(install) = setup else { return Ok(None) };
