@@ -13,7 +13,6 @@ pub(super) struct Worker {
 impl Worker {
     pub fn spawn(command: &mut Command) -> Result<Self> {
         let mut child = command
-            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -54,16 +53,6 @@ impl Worker {
             .take()
             .context("no worker input")?
             .write_all(text.as_bytes())?;
-        Ok(())
-    }
-
-    pub fn prompt_until(&mut self, text: String, until: Instant) -> Result<()> {
-        let mut input = self.child.stdin.take().context("no worker input")?;
-        let (sender, written) = sync_channel(1);
-        std::thread::spawn(move || {
-            let _ = sender.send(input.write_all(text.as_bytes()));
-        });
-        written.recv_timeout(until.saturating_duration_since(Instant::now()))??;
         Ok(())
     }
 

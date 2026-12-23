@@ -1,6 +1,6 @@
 use super::{Job, Process, Scope};
 use anyhow::{Result, bail, ensure};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 fn command(scope: &Scope<'_>, session: Option<&str>) -> Result<Command> {
@@ -54,7 +54,7 @@ fn command(scope: &Scope<'_>, session: Option<&str>) -> Result<Command> {
     } else {
         cmd.arg("--no-read-memories");
     }
-    cmd.arg("-");
+    cmd.arg("-").stdin(Stdio::piped());
     Ok(cmd)
 }
 
