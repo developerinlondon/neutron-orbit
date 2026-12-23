@@ -78,14 +78,21 @@ pub(crate) fn bindings(config: &Value) -> Result<Vec<Binding>> {
     Ok(result)
 }
 
-pub fn serve(path: &Path) -> Result<()> {
+pub(crate) struct Runtime<'a> {
+    pub stopping: std::sync::atomic::AtomicBool,
+    pub install: Option<&'a crate::update::Install>,
+}
+
+pub fn serve(path: &Path, trial: bool) -> Result<()> {
     ensure!(path.is_absolute(), "use an absolute configuration path");
     let file = fs::metadata(path)?;
     ensure!(
         file.is_file() && file.permissions().mode() & 0o077 == 0,
         "use a private configuration file (0600)"
     );
-    let agents = bindings(&serde_json::from_slice(&fs::read(path)?)?)?;
+    let config = serde_json::from_slice(&fs::read(path)?)?;
+    let agents = bindings(&config)?;
+    let id = Uuid::parse_str(field(&config, "id")?)?;
     let guard = File::options()
         .write(true)
         .create(true)
@@ -93,26 +100,48 @@ pub fn serve(path: &Path) -> Result<()> {
         .mode(0o600)
         .open(path.with_extension("lock"))?;
     guard.try_lock().context("Orbit is already running")?;
-    std::thread::scope(|scope| {
-        for agent in agents {
-            scope.spawn(move || {
-                loop {
-                    if let Err(error) = crate::watch::run(
-                        &agent.did,
-                        &agent.host,
-                        &agent.target,
-                        &agent.helper,
-                        Some(&agent.report),
-                        &agent.routes,
-                    ) {
-                        eprintln!("{} listener unavailable: {error}", agent.host);
+    let updates = crate::update::start(path, id, trial)?;
+    loop {
+        let runtime = Runtime {
+            stopping: std::sync::atomic::AtomicBool::new(false),
+            install: updates.as_ref(),
+        };
+        std::thread::scope(|scope| {
+            for agent in &agents {
+                let runtime = &runtime;
+                scope.spawn(move || {
+                    while !runtime.stopping.load(std::sync::atomic::Ordering::Relaxed) {
+                        if let Err(error) = crate::watch::run(
+                            &agent.did,
+                            &agent.host,
+                            &agent.target,
+                            &agent.helper,
+                            Some((&agent.report, runtime)),
+                            &agent.routes,
+                        ) {
+                            eprintln!("{} listener unavailable: {error}", agent.host);
+                            std::thread::sleep(Duration::from_secs(60));
+                        }
                     }
-                    std::thread::sleep(Duration::from_secs(60));
-                }
-            });
+                });
+            }
+            if let Some(update) = &updates
+                && !agents.is_empty()
+            {
+                update.wait();
+                runtime
+                    .stopping
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        let Some(update) = &updates else {
+            return Ok(());
+        };
+        if agents.is_empty() {
+            return Ok(());
         }
-    });
-    Ok(())
+        update.handoff();
+    }
 }
 
 #[cfg(test)]

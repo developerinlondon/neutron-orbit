@@ -24,7 +24,7 @@ fn command(scope: &Scope<'_>, session: Option<&str>) -> Result<Command> {
         "--json",
         "--skip-git-repo-check",
     ]);
-    let executable = std::env::current_exe()?;
+    let executable = crate::update::executable()?;
     cmd.args([
         "-c",
         &format!(

@@ -346,8 +346,79 @@ fn managed_user_unit_requires_an_active_watcher_and_keeps_the_seeded_machine_id(
     assert_eq!(config["extra"], true);
     assert_eq!(config["agents"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read_to_string(&fixture.unit).unwrap(), unit);
+    assert_eq!(fixture.snapshot()["update"], "managed");
     assert_eq!(
         fixture.calls(),
         "--user is-active --quiet neutron-orbit.path\n".repeat(2)
     );
+}
+
+#[test]
+fn local_status_exposes_only_recognised_update_states() {
+    let fixture = Fixture::new();
+    fixture.setup(
+        "desktop",
+        "-",
+        &fixture.helper("alpha", "did:key:zAlpha"),
+        true,
+    );
+    let record = fixture.config.with_file_name("update.json");
+    let status = fixture.snapshot();
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(status["update"], "waiting");
+    assert!(!record.exists());
+    write(
+        &record,
+        r#"{"state":"updated","retained":"do-not-print"}"#,
+        0o600,
+    );
+    assert_eq!(fixture.snapshot()["update"], "updated");
+    assert!(!fixture.status(false).contains("do-not-print"));
+    write(&record, r#"{"state":"untrusted-field"}"#, 0o600);
+    assert_eq!(fixture.snapshot()["update"], "unavailable");
+}
+
+#[test]
+fn staged_executable_becomes_current_only_after_a_valid_startup() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    f.setup("desktop", "-", &f.helper("alpha", "did:key:zAlpha"), true);
+    let mut config = f.config();
+    config["agents"] = json!([]);
+    write(&f.config, &config.to_string(), 0o600);
+    let binary = f.bin.join("neutron-orbit");
+    let candidate = f.bin.join(".neutron-orbit.next");
+    fs::set_permissions(&f.bin, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_file(&binary).unwrap();
+    write(&binary, "prior", 0o700);
+    fs::copy(env!("CARGO_BIN_EXE_neutron-orbit"), &candidate).unwrap();
+    fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700)).unwrap();
+    let digest = hex::encode(Sha256::digest(fs::read(&candidate).unwrap()));
+    let mut state = json!({"state":"waiting","pending":{
+        "version":env!("CARGO_PKG_VERSION"),"expires_at":u64::MAX,
+        "machine":config["id"],"digest":"bad","prior":hex::encode(Sha256::digest(b"prior"))
+    }});
+    let record = f.config.with_file_name("update.json");
+    let start = || {
+        Command::new(&candidate)
+            .env_clear()
+            .env("HOME", &f.home)
+            .arg("--trial-serve")
+            .arg(&f.config)
+            .output()
+            .unwrap()
+    };
+    write(&record, &state.to_string(), 0o600);
+    assert!(!start().status.success());
+    assert_eq!(fs::read(&binary).unwrap(), b"prior");
+    state["pending"]["digest"] = json!(digest);
+    write(&record, &state.to_string(), 0o600);
+    assert!(start().status.success());
+    assert!(!candidate.exists());
+    assert_eq!(
+        fs::read(f.bin.join(".neutron-orbit.previous")).unwrap(),
+        b"prior"
+    );
+    assert_eq!(f.snapshot()["update"], "updated");
+    assert_eq!(f.config(), config);
 }

@@ -173,6 +173,23 @@ fn launch_agent(home: &str) -> String {
     )
 }
 
+fn service(home: &Path) -> Result<(std::path::PathBuf, String)> {
+    Ok(if cfg!(target_os = "macos") {
+        (
+            home.join(format!("Library/LaunchAgents/{LABEL}.plist")),
+            launch_agent(home.to_str().context("invalid home")?),
+        )
+    } else {
+        (home.join(".config/systemd/user").join(UNIT), systemd_unit())
+    })
+}
+
+pub(crate) fn user_service(home: &Path) -> Result<bool> {
+    let (path, contents) = service(home)?;
+    // Managed and custom services own their own update process.
+    Ok(read(&path, false)?.as_ref() == Some(&contents))
+}
+
 fn command(program: &str, args: &[&str], probe: bool) -> Result<bool> {
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(Stdio::null());
@@ -310,14 +327,7 @@ pub fn run(host: &str, target: &str, helper: &Path, auto: bool) -> Result<()> {
     let old = read(&path, true)?;
     let update = machine(old.as_deref(), binding)?;
 
-    let (unit, contents) = if mac {
-        (
-            base.join(format!("Library/LaunchAgents/{LABEL}.plist")),
-            launch_agent(&home),
-        )
-    } else {
-        (base.join(".config/systemd/user").join(UNIT), systemd_unit())
-    };
+    let (unit, contents) = service(base)?;
     let existing = read(&unit, false)?;
     let mut managed = false;
     if let Some(text) = &existing {

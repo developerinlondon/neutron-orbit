@@ -30,6 +30,12 @@ echo "$3" >> "$HOME/waits"
 case "$3" in
 "#,
     );
+    if missing {
+        script.push_str(
+            r#"*'"update"'*) exit 1 ;;
+"#,
+        );
+    }
     for (n, (sender, thread)) in [
         (PEER, THREAD),
         (PEER, OTHER),
@@ -134,8 +140,13 @@ fn verify(dir: &Path, host: &str, resume: bool, missing: bool) {
     }
     assert_eq!(lines.next(), None);
     let requests = fs::read_to_string(dir.join("waits")).unwrap();
-    for line in requests.lines() {
+    for (i, line) in requests.lines().enumerate() {
         let args: Value = serde_json::from_str(line).unwrap();
+        if missing && i > 0 {
+            assert!(args["orbit"].get("update").is_none());
+        } else {
+            assert_eq!(args["orbit"]["update"], "managed");
+        }
         assert_eq!(args["ordered"], true);
         assert_eq!(args["orbit"]["harness"], host);
         assert!(

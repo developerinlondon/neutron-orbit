@@ -100,6 +100,16 @@ pub(crate) struct Workers {
     retry_after: Option<Instant>,
 }
 
+impl Drop for Workers {
+    fn drop(&mut self) {
+        // A helper error can unwind the listener while a turn is still active.
+        // Finish it before releasing this profile lock or changing binaries.
+        for (_, job) in self.jobs.drain() {
+            let _ = job.join();
+        }
+    }
+}
+
 impl Workers {
     fn reap(&mut self) {
         let finished: Vec<_> = self
