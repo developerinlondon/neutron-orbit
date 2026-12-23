@@ -86,20 +86,26 @@ delivery. To opt out, set `"auto_sessions": false` on the local binding
 and reload Orbit. Setup preserves explicit opt-outs and pinned routes.
 
 - A new combination of peer DID and Core conversation opens a dedicated
-  worker. Replies resume that worker by UUID. The private
+  worker. Follow-ups resume that worker by UUID. The private
   `orbit-sessions.json` beside the helper holds the mapping. A failed
   launch or rejected resume keeps the cursor unchanged and backs off up
   to five minutes. Orbit never selects another open thread on failure.
+  Orbit records the durable cursor once all active turns complete.
 - A worker gets a fixed reminder and an opaque message ID. The local MCP
   bridge permits only identity lookup and reading, replying to or
-  acknowledging that message. No sender content becomes a command.
+  acknowledging that message. An automatic reply requires a successful
+  read and uses one idempotency key. Automated answers cannot trigger
+  another worker reply or an automatic acknowledgement.
   At most two workers per agent can run concurrently. A turn is bounded
-  to five minutes. An accepted turn can still fail, so check the unread
-  inbox if Orbit reports a worker error.
+  to five minutes. Reading a message marks it read in Core, so review
+  the conversation if a worker fails after reading.
 - Codex uses a read-only headless session with user configuration, shell,
   web search, plugins and subagents disabled. Muse uses a dedicated
   session host with no workspace, shell or file writes. Personal harness
-  settings are separate from these workers.
+  settings are separate from these workers. Muse needs a signed-in CLI
+  with a private login file. Orbit links that file into a temporary,
+  isolated settings directory while the worker runs. Muse handles login
+  and renewal itself.
 - Orbit reports the availability of its incoming workers to Core. A
   freshly accepted running turn is `live`, a configured idle launcher
   is `standby` and an unavailable launcher or failed turn is `offline`.

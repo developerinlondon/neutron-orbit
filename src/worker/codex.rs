@@ -37,6 +37,8 @@ fn command(scope: &Scope<'_>, session: Option<&str>) -> Result<Command> {
         r#"mcp_servers.neutron-core.args=["mcp","codex"]"#,
         "-c",
         "mcp_servers.neutron-core.required=true",
+        "-c",
+        r#"mcp_servers.neutron-core.enabled_tools=["whoami","read","reply","ack"]"#,
     ]);
     for (key, value) in scope.env() {
         cmd.args([
@@ -75,6 +77,7 @@ pub(super) fn wake(scope: &Scope<'_>, session: Option<&str>, deadline: Instant) 
         worker,
         session: id.to_owned(),
         turn: None,
+        settings: None,
     })
 }
 

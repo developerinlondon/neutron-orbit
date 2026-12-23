@@ -2,6 +2,9 @@ use super::{Job, Process, Scope};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::fs::{self, DirBuilder, Permissions};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
@@ -11,7 +14,64 @@ fn command_id() -> String {
     Uuid::now_v7().to_string()
 }
 
-fn auth_path() -> Result<PathBuf> {
+pub(super) struct Settings {
+    dir: PathBuf,
+    auth: PathBuf,
+}
+
+impl Settings {
+    fn new(home: &Path, auth: PathBuf) -> Result<Self> {
+        let uid = home.metadata()?.uid();
+        let source = auth
+            .symlink_metadata()
+            .context("Muse sign-in unavailable")?;
+        ensure!(
+            auth.is_absolute()
+                && source.is_file()
+                && source.uid() == uid
+                && source.mode() & 0o077 == 0
+                && source.nlink() == 1,
+            "Muse login must be private"
+        );
+        let root = home.join(".config/neutron-orbit");
+        let meta = root.symlink_metadata()?;
+        ensure!(
+            meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0,
+            "unsafe Orbit config"
+        );
+        let dir = root.join(format!(".muse-{}", Uuid::new_v4()));
+        DirBuilder::new().mode(0o700).create(&dir)?;
+        let settings = Self { dir, auth };
+        let muse = settings.dir.join("muse");
+        DirBuilder::new().mode(0o700).create(&muse)?;
+        symlink(&settings.auth, muse.join("auth.json"))?;
+        // Muse owns the login. Prevent replacement of its link by a second credential file.
+        fs::set_permissions(muse, Permissions::from_mode(0o500))?;
+        Ok(settings)
+    }
+
+    pub fn check(&self) -> Result<()> {
+        let path = self.dir.join("muse/auth.json");
+        ensure!(fs::read_link(path)? == self.auth, "Muse login changed");
+        Ok(())
+    }
+}
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        let muse = self.dir.join("muse");
+        if muse.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            let _ = fs::set_permissions(&muse, Permissions::from_mode(0o700));
+            if self.check().is_ok() {
+                let _ = fs::remove_file(muse.join("auth.json"));
+            }
+            let _ = fs::remove_dir(muse);
+        }
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+fn settings() -> Result<Settings> {
     let home = PathBuf::from(std::env::var_os("HOME").context("missing HOME")?);
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|s| !s.is_empty())
@@ -19,8 +79,7 @@ fn auth_path() -> Result<PathBuf> {
     let path = std::env::var_os("MUSE_AUTH_PATH")
         .filter(|s| !s.is_empty())
         .map_or_else(|| config.join("muse/auth.json"), PathBuf::from);
-    ensure!(path.is_absolute(), "invalid Muse login path");
-    Ok(path)
+    Settings::new(&home, path)
 }
 
 fn open(scope: &Scope<'_>, session: Option<&str>) -> Result<Value> {
@@ -48,9 +107,10 @@ fn open(scope: &Scope<'_>, session: Option<&str>) -> Result<Value> {
 
 pub(super) fn wake(scope: &Scope<'_>, session: Option<&str>, deadline: Instant) -> Result<Job> {
     let mut cmd = Command::new("muse");
+    let settings = settings()?;
     cmd.env("MUSE_NO_AUTO_UPDATE", "1")
-        .env("XDG_CONFIG_HOME", scope.dir)
-        .env("MUSE_AUTH_PATH", auth_path()?)
+        .env("XDG_CONFIG_HOME", &settings.dir)
+        .env("MUSE_AUTH_PATH", &settings.auth)
         .current_dir(scope.dir)
         .args([
             "serve",
@@ -86,6 +146,7 @@ pub(super) fn wake(scope: &Scope<'_>, session: Option<&str>, deadline: Instant) 
         "Muse worker is not ready"
     );
     let turn = command_id();
+    settings.check()?;
     worker.write(&json!({"jsonrpc":"2.0","id":3,"method":"turn/start",
         "params":{"sessionId":id,"commandId":turn,"input":[{"type":"text","text":scope.reminder()}]}}))?;
     let result = worker.result(3, deadline)?;
@@ -100,6 +161,7 @@ pub(super) fn wake(scope: &Scope<'_>, session: Option<&str>, deadline: Instant) 
         worker,
         session: id.to_owned(),
         turn: Some(turn),
+        settings: Some(settings),
     })
 }
 

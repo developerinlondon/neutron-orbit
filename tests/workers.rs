@@ -38,6 +38,10 @@ impl Test {
         let agent = json!({"host":host,"did":"did:key:zAgent","helper":helper,"target":INBOX,"auto_sessions":true});
         let data = json!({"name":"Studio","id":Uuid::new_v4().to_string(),"agents":[agent]});
         file(&config, &data.to_string(), 0o600);
+        if host == "muse" {
+            fs::create_dir(dir.join(".config/muse")).unwrap();
+            file(&dir.join(".config/muse/auth.json"), "fixture", 0o600);
+        }
         let fake = format!(
             r#"#!/bin/sh
 if [ "$2" = whoami ]; then echo '{{"did":"did:key:zAgent"}}'; exit; fi
@@ -129,6 +133,11 @@ printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-000
 fn muse_waits_for_the_host_then_resumes_without_history() {
     let script = r#"#!/bin/sh
 case "$*" in *--disable-shell*--disable-write*) ;; *) exit 2;; esac
+[ "$MUSE_AUTH_PATH" = "$HOME/.config/muse/auth.json" ] || exit 3
+[ -L "$XDG_CONFIG_HOME/muse/auth.json" ] || exit 4
+[ "$XDG_CONFIG_HOME/muse/auth.json" -ef "$MUSE_AUTH_PATH" ] || exit 5
+[ ! -e "$XDG_CONFIG_HOME/muse/settings.json" ] || exit 6
+[ "$XDG_CONFIG_HOME" != "$PWD" ] || exit 7
 while IFS= read -r frame; do
     printf '%s\n' "$frame" >> "$HOME/frames"
     case "$frame" in
@@ -145,6 +154,10 @@ done
 "#;
     let fixture = Test::new("muse", script);
     fixture.run();
+    assert_eq!(
+        fs::read_to_string(fixture.dir.join(".config/muse/auth.json")).unwrap(),
+        "fixture"
+    );
     let frames = fs::read_to_string(fixture.dir.join("frames")).unwrap();
     assert!(frames.contains("session/resume") && frames.contains("\"excludeItems\":true"));
 }

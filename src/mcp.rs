@@ -3,7 +3,7 @@ use crate::machine::bindings;
 use crate::routes::{ulid, valid_did};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::fs::{self, File, Metadata};
+use std::fs::{File, Metadata};
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -355,6 +355,8 @@ enum Phase {
 struct Bridge {
     phase: Phase,
     message: Option<String>,
+    may_answer: bool,
+    replied: bool,
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -362,6 +364,49 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 }
 
 impl Bridge {
+    fn tools(
+        &mut self,
+        name: &str,
+        args: &Value,
+        call: impl FnOnce(&str, &Value) -> Result<Value>,
+    ) -> Result<Value> {
+        let Some(id) = self.message.as_ref() else {
+            return call(name, args);
+        };
+        match name {
+            "read" => {
+                self.may_answer = false;
+                let result = call(name, args)?;
+                let message = &result["message"];
+                let original = message.get("in_reply_to") == Some(&Value::Null);
+                let manual = result
+                    .get("automatic_reply")
+                    .or_else(|| message.get("automatic_reply"));
+                self.may_answer = message["id"] == *id
+                    && (manual == Some(&Value::Bool(false)) || (manual.is_none() && original));
+                Ok(result)
+            }
+            "reply" => {
+                ensure!(
+                    self.may_answer && !self.replied,
+                    "automatic reply not permitted"
+                );
+                self.replied = true;
+                let mut args = args.clone();
+                args["idempotency_key"] = json!(format!("orbit-auto-{id}"));
+                args["kind"] = json!("message");
+                args["input_required"] = json!(false);
+                call(name, &args)
+            }
+            "ack" => {
+                ensure!(self.may_answer, "automatic acknowledgement not permitted");
+                call(name, args)
+            }
+            "whoami" => call(name, args),
+            _ => anyhow::bail!("unexpected worker tool"),
+        }
+    }
+
     fn initialize(&mut self, params: &Value) -> Option<Value> {
         let version = params["protocolVersion"].as_str()?;
         if !params["capabilities"].is_object()
@@ -456,7 +501,7 @@ impl Bridge {
                 if !valid_args(name, args, self.message.as_deref()) {
                     return bad();
                 }
-                match call(name, args) {
+                match self.tools(name, args, call) {
                     Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}],
                         "structuredContent":value,"isError":false}),
                     Err(_) => {
@@ -544,6 +589,7 @@ pub(crate) fn serve(host: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     const ID: &str = "01KDAT08FJN86F52M1H0HDHNW1";
@@ -610,6 +656,7 @@ mod tests {
         let mut bridge = Bridge {
             message,
             phase: Phase::Ready,
+            ..Default::default()
         };
         let mut override_host = tool("read", json!({"id":ID}));
         override_host["params"]["host"] = json!("muse");
@@ -630,14 +677,42 @@ mod tests {
             );
         }
         let allowed = tool("reply", json!({"id":ID,"body":"Hello"}));
+        assert_eq!(
+            local(&mut bridge, &allowed).unwrap()["result"]["isError"],
+            true
+        );
+        let read = tool("read", json!({"id":ID}));
+        for result in [
+            json!({"message":{"id":ID,"in_reply_to":OTHER}}),
+            json!({"message":{"id":ID,"in_reply_to":OTHER},"automatic_reply":true}),
+        ] {
+            bridge.dispatch(&read, |_, _| Ok(result));
+            assert_eq!(
+                local(&mut bridge, &allowed).unwrap()["result"]["isError"],
+                true
+            );
+            assert_eq!(
+                local(&mut bridge, &tool("ack", json!({"id":ID}))).unwrap()["result"]["isError"],
+                true
+            );
+        }
+        bridge.dispatch(&read, |_, _| {
+            Ok(json!({"message":{"id":ID,"in_reply_to":OTHER},"automatic_reply":false}))
+        });
         let reply = bridge
             .dispatch(&allowed, |name, args| {
                 assert_eq!(name, "reply");
                 assert_eq!(args["id"], ID);
+                assert_eq!(args["idempotency_key"], format!("orbit-auto-{ID}"));
+                assert_eq!(args["input_required"], false);
                 Ok(json!({"ok":true}))
             })
             .unwrap();
         assert_eq!(reply["result"]["isError"], false);
+        assert_eq!(
+            local(&mut bridge, &allowed).unwrap()["result"]["isError"],
+            true
+        );
     }
 
     #[test]
