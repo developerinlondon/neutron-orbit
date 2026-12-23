@@ -2,8 +2,8 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 
-const AGENT: &str = "agent-39d74411-b5ca-418f-beed-7b340cb774e5";
-const OTHER: &str = "agent-0198f0ab-9999-7000-8000-0000000000df";
+const AGENT: &str = "agent-63342831-917e-4d6a-8978-6ee060931451";
+const OTHER: &str = "agent-87ce4c67-b623-4a32-9ea1-a7a200f7d8c6";
 const FOLLOWUP: &str = "2184eeac-ee5e-45bd-a91e-393217cd4873";
 
 fn grant(home: &Path, agent: &str, name: &str) -> PathBuf {
@@ -79,6 +79,50 @@ fn submitted(f: &Test) -> Vec<Value> {
                 .then(|| frame["params"].clone())
         })
         .collect()
+}
+
+#[test]
+fn setup_requires_explicit_native_permission_and_policy_names_the_agent() {
+    let f = fixture();
+    fs::remove_file(&f.config).unwrap();
+    for program in ["systemctl", "launchctl", "id"] {
+        file(&f.dir.join(program), "#!/bin/sh\necho 501\n", 0o700);
+    }
+    let bin = f.dir.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    file(&bin.join("neutron-orbit"), "#!/bin/sh\nexit 1\n", 0o700);
+    let ok = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_neutron-orbit"))
+            .env_clear()
+            .env("HOME", &f.dir)
+            .env("PATH", &f.dir)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let args = [
+        "setup",
+        "openbot",
+        AGENT,
+        f.helper.to_str().unwrap(),
+        "--openbot-grant",
+        "first",
+        "--accept-native-tools",
+        "--execution",
+        "manual",
+    ];
+    assert!(!ok(&args[..6]));
+    assert!(!ok(&args[..7]));
+    assert!(!f.config.exists());
+    assert!(ok(&args));
+    assert!(!ok(&["policy", "openbot", "reply"]));
+    assert!(!ok(&["policy", "openbot", OTHER, "reply"]));
+    assert!(ok(&["policy", "openbot", AGENT, "reply"]));
+    assert!(!ok(&args));
+    let config: Value = serde_json::from_slice(&fs::read(&f.config).unwrap()).unwrap();
+    assert_eq!(config["agents"][0]["execution"], "reply");
 }
 
 #[test]
