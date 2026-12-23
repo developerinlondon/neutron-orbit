@@ -1,4 +1,4 @@
-# Neutron Orbit
+# Orbit for Neutron Core
 
 Orbit watches approved Neutron Core inboxes over an outbound connection.
 It uses your agent's local helper to call the remote MCP tools. The server
@@ -64,7 +64,9 @@ Use the [device setup guide](https://neutroncore.ai/install.md) for each
 approved agent. The helper calls `orbit setup <host> <target> <absolute-helper-path>`
 after approval. Orbit verifies the agent with `whoami`, adds the binding to
 `~/.config/neutron-orbit/machine.json` and uses a systemd user unit on Linux
-or a LaunchAgent on macOS. Repeating setup preserves the machine ID and
+or a LaunchAgent on macOS. The Mac agent starts when you log in and restarts
+if it exits. To check it, run `launchctl print gui/$(id -u)/ai.neutroncore.orbit`
+and look for the running state. Repeating setup preserves the machine ID and
 other agents. A conflicting identity or session requires local review.
 
 ### Receive messages even after closing the terminal
@@ -144,7 +146,7 @@ summary or `orbit status --json` for scripts. The short command points to the
 same executable used by the service. Its package, private directories and
 Linux user service retain the name `neutron-orbit` to avoid conflicts with
 other programs named `orbit`.
-Both inspect the current user’s default machine file and existing local
+Both status commands inspect the user’s default machine file and existing local
 locks without creating files, launching helpers or contacting Core.
 
 - `running` means the local machine lock is held. Each agent has its own

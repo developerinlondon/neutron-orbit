@@ -51,10 +51,7 @@ impl Agent {
                 println!("Orbit pid {pid} holds both locks and reached the inbox");
                 return pid;
             }
-            assert!(
-                Instant::now() < deadline,
-                "Orbit did not become ready: {report}"
-            );
+            assert!(Instant::now() < deadline, "Orbit did not become ready");
             std::thread::sleep(Duration::from_millis(250));
         }
     }
