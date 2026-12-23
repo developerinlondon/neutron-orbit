@@ -44,9 +44,14 @@ impl Test {
         }
         let fake = format!(
             r#"#!/bin/sh
-if [ "$2" = whoami ]; then echo '{{"did":"did:key:zAgent"}}'; exit; fi
+args=$3
+if [ "$args" = - ]; then args=$(cat) || exit 12; fi
+if [ "$2" = whoami ]; then
+    [ "$args" = '{{}}' ] || exit 13
+    echo '{{"did":"did:key:zAgent"}}'
+    exit
+fi
 if [ "$2" = read ]; then
-    IFS= read -r args
     case "$args" in
       *{FIRST}*) id={FIRST}; auto=false; body=FIRST-SYNTHETIC;;
       *{SECOND}*) id={SECOND}; auto=true; body=SECOND-SYNTHETIC;;
@@ -57,13 +62,12 @@ if [ "$2" = read ]; then
     exit
 fi
 if [ "$2" = reply ]; then
-    IFS= read -r args
     echo "$args" >> "$HOME/replies"
     echo '{{"id":"{SECOND}"}}'
     exit
 fi
-echo "$3" >> "$HOME/waits"
-case "$3" in
+echo "$args" >> "$HOME/waits"
+case "$args" in
   *{SECOND}*) echo '{{"recipient":"did:key:zAgent","messageId":null,"threadId":null,"senderDid":null}}';exit;;
   *{FIRST}*) id={SECOND};;
   *) id={FIRST};;
