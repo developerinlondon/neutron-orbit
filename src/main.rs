@@ -21,6 +21,7 @@ const USAGE: &str = "Usage: orbit status [--json]
        orbit <recipient-did|--test-session> <host> <target>
        orbit watch <recipient-did> <host> <target> <absolute-helper-path>
        orbit setup <host> <target> <absolute-helper-path> [--auto-sessions]
+       orbit policy <host> <manual|read-only|reply>
        orbit mcp <codex|muse>
        orbit serve <absolute-path-to-machine.json>
 Targets: codex <thread-uuid>, muse <session-uuid>, monitor -, desktop -";
@@ -181,6 +182,11 @@ fn main() -> Result<()> {
         && mode == "mcp"
     {
         return mcp::serve(host);
+    }
+    if let [mode, host, execution] = args.as_slice()
+        && mode == "policy"
+    {
+        return setup::policy(host, execution);
     }
     if let [mode, host, target, helper, options @ ..] = args.as_slice()
         && mode == "setup"

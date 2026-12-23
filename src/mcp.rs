@@ -67,6 +67,7 @@ fn check_file(home: &Path, path: &Path, uid: u32, executable: bool) -> Result<St
 }
 
 struct Profile {
+    execution: crate::routes::Execution,
     home: PathBuf,
     uid: u32,
     config: PathBuf,
@@ -97,6 +98,7 @@ impl Profile {
         ensure!(valid_did(&agent.did), "invalid identity");
         let helper_stamp = check_file(&home, &agent.helper, uid, true)?;
         Ok(Self {
+            execution: agent.routes.execution,
             home,
             uid,
             config,
@@ -608,6 +610,10 @@ impl Incoming {
     pub(crate) fn read(host: &str, did: &str, event: &Value) -> Result<(Self, Value)> {
         let profile = profile(host)?;
         ensure!(profile.did == did, "wrong local identity");
+        ensure!(
+            profile.execution != crate::routes::Execution::Manual,
+            "automatic reads disabled"
+        );
         let (sender, thread) = crate::routes::conversation(event)?;
         let id = event["messageId"]
             .as_str()
@@ -620,6 +626,7 @@ impl Incoming {
         let result = bridge.tools("read", &json!({"id":id}), |name, args| {
             profile.call(name, args)
         })?;
+        bridge.may_answer &= profile.execution == crate::routes::Execution::Reply;
         let data = content(&result["message"], did, sender, thread, bridge.may_answer)?;
         Ok((Self { profile, bridge }, data))
     }

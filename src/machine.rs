@@ -108,6 +108,11 @@ pub fn serve(path: &Path, trial: bool) -> Result<()> {
         };
         std::thread::scope(|scope| {
             for agent in &agents {
+                if agent.routes.automatic
+                    && agent.routes.execution == crate::routes::Execution::Manual
+                {
+                    continue;
+                }
                 let runtime = &runtime;
                 scope.spawn(move || {
                     while !runtime.stopping.load(std::sync::atomic::Ordering::Relaxed) {
