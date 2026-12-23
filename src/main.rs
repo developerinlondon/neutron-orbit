@@ -1,6 +1,7 @@
 //! Adapted from neutronid-notify for standalone use with locally bound sessions.
 //! Watch a bound inbox, or take one event from a trusted webhook receiver.
 mod machine;
+mod routes;
 mod setup;
 mod watch;
 
@@ -53,7 +54,7 @@ fn should_notify(did: &str, event: &Value) -> Result<bool> {
     }
 }
 
-fn native_command(host: &str, session: &str, notice: &'static str) -> Result<Command> {
+fn native_command(host: &str, session: &str, notice: &str) -> Result<Command> {
     let id = Uuid::parse_str(session).context("expected a session UUID")?;
     ensure!(!id.is_nil(), "expected a non-empty session UUID");
     let target = id.to_string();
@@ -99,7 +100,7 @@ fn deliver(host: &str, session: &str, notice: &'static str) -> Result<()> {
     notify(host, session, notice, false)
 }
 
-fn notify(host: &str, session: &str, notice: &'static str, resume: bool) -> Result<()> {
+fn notify(host: &str, session: &str, notice: &str, resume: bool) -> Result<()> {
     validate(host, session)?;
     if host == "monitor" {
         writeln!(io::stdout().lock(), "{notice}")?;
@@ -166,7 +167,14 @@ fn main() -> Result<()> {
         && mode == "watch"
     {
         validate(host, target)?;
-        return watch::run(did, host, target, helper.as_ref(), None);
+        return watch::run(
+            did,
+            host,
+            target,
+            helper.as_ref(),
+            None,
+            &Default::default(),
+        );
     }
     let [binding, host, session] = args.as_slice() else {
         bail!(USAGE);

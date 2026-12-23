@@ -13,6 +13,7 @@ struct Binding {
     target: String,
     helper: PathBuf,
     report: Value,
+    routes: crate::routes::Routes,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
@@ -71,6 +72,7 @@ fn bindings(config: &Value) -> Result<Vec<Binding>> {
             target: target.into(),
             helper,
             report,
+            routes: crate::routes::Routes::parse(host, row)?,
         });
     }
     Ok(result)
@@ -101,6 +103,7 @@ pub fn serve(path: &Path) -> Result<()> {
                         &agent.target,
                         &agent.helper,
                         Some(&agent.report),
+                        &agent.routes,
                     ) {
                         eprintln!("{} listener unavailable: {error}", agent.host);
                     }

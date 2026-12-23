@@ -121,6 +121,14 @@ fn setup_keeps_one_private_machine_and_reloads_only_for_new_bindings() {
         ));
     }
     assert!(fixture.home.join("running").is_file());
+    let mut initial = initial;
+    initial["agents"][0]["resume"] = json!(false);
+    initial["agents"][0]["routes"] = json!([{
+        "senderDid": "did:key:zExample",
+        "threadId": "01KDAT08FJN86F52M1H0HDHNW1",
+        "target": "74aa4f65-1221-4376-8155-d68d5cb6e650"
+    }]);
+    write(&fixture.config, &initial.to_string(), 0o600);
     fixture.setup("codex", SESSION, &helper, true);
     assert_eq!(fixture.config(), initial);
     let other = fixture.helper("beta", "did:web:beta");
