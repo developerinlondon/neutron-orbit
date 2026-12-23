@@ -67,6 +67,8 @@ fn check_file(home: &Path, path: &Path, uid: u32, executable: bool) -> Result<St
 }
 
 struct Profile {
+    execution: crate::routes::Execution,
+    model: Option<String>,
     home: PathBuf,
     uid: u32,
     config: PathBuf,
@@ -79,7 +81,7 @@ struct Profile {
 impl Profile {
     fn open(home: PathBuf, host: &str, uid: u32) -> Result<Self> {
         ensure!(
-            home.is_absolute() && matches!(host, "codex" | "muse"),
+            home.is_absolute() && crate::machine::cli(host),
             "unsupported host"
         );
         let config = home.join(".config/neutron-orbit/machine.json");
@@ -97,6 +99,8 @@ impl Profile {
         ensure!(valid_did(&agent.did), "invalid identity");
         let helper_stamp = check_file(&home, &agent.helper, uid, true)?;
         Ok(Self {
+            execution: agent.routes.execution,
+            model: agent.model,
             home,
             uid,
             config,
@@ -605,9 +609,17 @@ pub(crate) struct Incoming {
 }
 
 impl Incoming {
+    pub(crate) fn model(&self) -> Option<&str> {
+        self.profile.model.as_deref()
+    }
+
     pub(crate) fn read(host: &str, did: &str, event: &Value) -> Result<(Self, Value)> {
         let profile = profile(host)?;
         ensure!(profile.did == did, "wrong local identity");
+        ensure!(
+            profile.execution != crate::routes::Execution::Manual,
+            "automatic reads disabled"
+        );
         let (sender, thread) = crate::routes::conversation(event)?;
         let id = event["messageId"]
             .as_str()
@@ -620,6 +632,7 @@ impl Incoming {
         let result = bridge.tools("read", &json!({"id":id}), |name, args| {
             profile.call(name, args)
         })?;
+        bridge.may_answer &= profile.execution == crate::routes::Execution::Reply;
         let data = content(&result["message"], did, sender, thread, bridge.may_answer)?;
         Ok((Self { profile, bridge }, data))
     }

@@ -115,6 +115,85 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn dedicated_workers_require_consent_and_an_approved_opencode_model() {
+    let f = Fixture::new();
+    let helper = f.helper("alpha", "did:key:zAgent");
+    let setup = |options: &[&str]| {
+        Command::new(f.bin.join("neutron-orbit"))
+            .env_clear()
+            .env("HOME", &f.home)
+            .env("PATH", &f.bin)
+            .args(["setup", "opencode", "-"])
+            .arg(&helper)
+            .args(options)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let auto = "--auto-sessions";
+    assert!(!setup(&[]));
+    assert!(!setup(&[auto]));
+    for bad in [
+        "provider",
+        "a/",
+        "-a/b",
+        "a/../b",
+        "a//b",
+        "a/--flag",
+        "a/b\n",
+        "a/b cmd",
+        &"a/b".repeat(55),
+    ] {
+        assert!(!setup(&[auto, "--model", bad]));
+    }
+    let model = "router/vendor/Example-1.0:fast";
+    assert!(!setup(&[auto, "--model", model, "--execution", "shell"]));
+    assert!(setup(&[auto, "--model", model, "--execution", "read-only"]));
+    let config = f.config();
+    assert_eq!(config["agents"][0]["execution"], "read-only");
+    assert!(setup(&[auto]));
+    assert!(setup(&[auto, "--model", model]));
+    assert!(setup(&[auto, "--execution", "read-only"]));
+    assert!(!setup(&[auto, "--execution", "reply"]));
+    assert!(!setup(&[auto, "--model", "different/provider"]));
+    assert_eq!(f.config(), config);
+    assert_eq!(config["agents"][0]["model"], model);
+}
+
+#[test]
+fn owner_policy_requires_opt_in_and_survives_repeat_setup() {
+    let f = Fixture::new();
+    let helper = f.helper("alpha", "did:key:zAgent");
+    f.setup("codex", SESSION, &helper, true);
+    let policy = |value: &str| {
+        Command::new(f.bin.join("neutron-orbit"))
+            .env_clear()
+            .env("HOME", &f.home)
+            .env("PATH", &f.bin)
+            .args(["policy", "codex", value])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!policy("reply"));
+    let mut config = f.config();
+    config["agents"][0]["auto_sessions"] = json!(true);
+    write(&f.config, &config.to_string(), 0o600);
+    assert_eq!(f.snapshot()["agents"][0]["execution"], "reply");
+    assert!(!policy("shell"));
+    assert_eq!(f.config(), config);
+    for mode in ["read-only", "manual", "reply"] {
+        assert!(policy(mode));
+        f.setup("codex", SESSION, &helper, true);
+        config["agents"][0]["execution"] = json!(mode);
+        assert_eq!(f.config(), config);
+        assert_eq!(f.snapshot()["agents"][0]["execution"], mode);
+    }
+}
+
+#[test]
 fn enabling_automatic_sessions_preserves_existing_routes_and_target() {
     let f = Fixture::new();
     let helper = f.helper("alpha", "did:key:zAgent");

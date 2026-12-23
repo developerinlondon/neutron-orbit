@@ -100,6 +100,22 @@ fn machine(previous: Option<&str>, binding: Value) -> Result<Option<String>> {
                 "this agent already has a different listener; review machine.json"
             );
             known = true;
+            if let Some(model) = binding.get("model") {
+                ensure!(
+                    row.get("model") == Some(model),
+                    "this agent uses another model; review machine.json"
+                );
+            }
+            if let Some(mode) = binding.get("execution") {
+                if row["auto_sessions"] == true {
+                    ensure!(
+                        row.get("execution").map_or(mode == "reply", |v| v == mode),
+                        "execution mode differs; use orbit policy to change it"
+                    );
+                } else {
+                    row["execution"] = mode.clone();
+                }
+            }
             if binding["auto_sessions"] == true && row["auto_sessions"] != true {
                 ensure!(
                     row.get("auto_sessions").is_none(),
@@ -273,16 +289,55 @@ fn short_name(binary: &Path) {
     }
 }
 
-pub fn run(host: &str, target: &str, helper: &Path, auto: bool) -> Result<()> {
+pub fn policy(host: &str, execution: &str) -> Result<()> {
+    let home = std::env::var("HOME")?;
+    let base = Path::new(&home);
+    ensure!(base.is_absolute(), "invalid home");
+    let path = base.join(".config/neutron-orbit/machine.json");
+    let parent = path.parent().context("missing configuration directory")?;
+    let dir = parent.symlink_metadata()?;
     ensure!(
-        !auto || matches!(host, "codex" | "muse"),
+        dir.is_dir() && dir.permissions().mode() & 0o077 == 0,
+        "expected private Orbit directory"
+    );
+    let guard = File::open(parent)?;
+    guard.try_lock().context("another Orbit setup is running")?;
+    let old = read(&path, true)?.context("run orbit setup first")?;
+    let mut config: Value = serde_json::from_str(&old)?;
+    crate::machine::validate_config(&config)?;
+    let row = config["agents"]
+        .as_array_mut()
+        .context("missing agents")?
+        .iter_mut()
+        .find(|a| a["host"] == host && a["auto_sessions"] == true)
+        .context("use setup --auto-sessions to approve this harness first")?;
+    if row["execution"] != execution {
+        row["execution"] = json!(execution);
+        crate::machine::validate_config(&config)?;
+        let text = format!("{}\n", serde_json::to_string_pretty(&config)?);
+        apply(base, &path, Some(&old), Some(&text))?;
+    }
+    println!("Orbit execution for {host} is {execution}.");
+    Ok(())
+}
+
+pub fn run(
+    host: &str,
+    target: &str,
+    helper: &Path,
+    auto: bool,
+    model: Option<&str>,
+    execution: Option<&str>,
+) -> Result<()> {
+    ensure!(
+        !auto || crate::machine::cli(host),
         "automatic sessions require a CLI binding"
     );
+    crate::machine::target(host, target, auto)?;
     ensure!(
-        matches!(host, "codex" | "muse" | "desktop"),
-        "unsupported listener"
+        model.is_none_or(crate::machine::valid_model),
+        "OpenCode requires --model provider/model"
     );
-    crate::validate(host, target)?;
     ensure!(
         helper.is_absolute() && helper.is_file(),
         "use an absolute helper path"
@@ -314,6 +369,13 @@ pub fn run(host: &str, target: &str, helper: &Path, auto: bool) -> Result<()> {
     if auto {
         binding["auto_sessions"] = json!(true);
     }
+    if let Some(model) = model {
+        binding["model"] = json!(model);
+    }
+    if let Some(mode) = execution {
+        binding["execution"] = json!(mode);
+        crate::routes::Routes::parse(host, &binding)?;
+    }
     let dir = base.join(".config/neutron-orbit");
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     let meta = dir.symlink_metadata()?;
@@ -326,7 +388,14 @@ pub fn run(host: &str, target: &str, helper: &Path, auto: bool) -> Result<()> {
     let path = dir.join("machine.json");
     let old = read(&path, true)?;
     let update = machine(old.as_deref(), binding)?;
+    apply(base, &path, old.as_deref(), update.as_deref())?;
+    short_name(&binary);
+    println!("Orbit configured for {did} on {host}.");
+    Ok(())
+}
 
+fn apply(base: &Path, path: &Path, old: Option<&str>, update: Option<&str>) -> Result<()> {
+    let mac = cfg!(target_os = "macos");
     let (unit, contents) = service(base)?;
     let existing = read(&unit, false)?;
     let mut managed = false;
@@ -348,8 +417,8 @@ pub fn run(host: &str, target: &str, helper: &Path, auto: bool) -> Result<()> {
             );
         }
     }
-    if let Some(text) = &update {
-        save(&path, text, old.as_deref())?;
+    if let Some(text) = update {
+        save(path, text, old)?;
     }
     if existing.is_none() {
         DirBuilder::new()
@@ -363,7 +432,5 @@ pub fn run(host: &str, target: &str, helper: &Path, auto: bool) -> Result<()> {
     } else if !managed {
         systemd(existing.is_none(), update.is_some())?;
     }
-    short_name(&binary);
-    println!("Orbit configured for {did} on {host}.");
     Ok(())
 }

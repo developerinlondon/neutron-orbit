@@ -2,11 +2,41 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Execution {
+    #[default]
+    Manual,
+    ReadOnly,
+    Reply,
+}
+
+impl Execution {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::ReadOnly => "read-only",
+            Self::Reply => "reply",
+        }
+    }
+
+    fn parse(agent: &Value, automatic: bool) -> Result<Self> {
+        let Some(value) = agent.get("execution") else {
+            return Ok(if automatic { Self::Reply } else { Self::Manual });
+        };
+        ensure!(automatic, "execution requires automatic sessions");
+        [Self::Manual, Self::ReadOnly, Self::Reply]
+            .into_iter()
+            .find(|mode| value == mode.name())
+            .context("execution must be manual, read-only or reply")
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Routes {
     sessions: HashMap<String, HashMap<String, String>>,
     pub resume: bool,
     pub automatic: bool,
+    pub execution: Execution,
 }
 
 pub(crate) fn ulid(id: &str) -> bool {
@@ -68,7 +98,7 @@ impl Routes {
             None => false,
             Some(value) => {
                 ensure!(
-                    matches!(host, "codex" | "muse"),
+                    crate::machine::cli(host),
                     "only CLI bindings support automatic sessions"
                 );
                 value
@@ -80,6 +110,7 @@ impl Routes {
             sessions: HashMap::new(),
             resume,
             automatic,
+            execution: Execution::parse(agent, automatic)?,
         };
         if let Some(value) = agent.get("routes") {
             ensure!(

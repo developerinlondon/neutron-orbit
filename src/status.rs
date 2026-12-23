@@ -100,6 +100,7 @@ fn snapshot() -> Result<Value> {
         agents.push(json!({
             "did":agent.did,"host":agent.host,"route_count":agent.routes.count(),
             "auto_sessions":agent.routes.automatic,
+            "execution":agent.routes.execution.name(),
             "listener_lock":lock(&profile.join("orbit.lock"),owner),
             "notification":notification,"last_notification_age_seconds":age,
         }));
@@ -153,7 +154,7 @@ fn display(status: &Value, mut out: impl Write) -> Result<()> {
                 row["did"].as_str().unwrap_or_default(),
                 row["route_count"],
                 if row["auto_sessions"] == true {
-                    "automatic sessions"
+                    row["execution"].as_str().unwrap_or("manual")
                 } else {
                     "pinned inbox"
                 },

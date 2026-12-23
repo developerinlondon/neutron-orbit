@@ -1,4 +1,4 @@
-use super::{Intent, Job, Process, Scope, intent, message_input};
+use super::{Intent, Job, Process, Scope, conversation_key, intent, message_input};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -81,13 +81,6 @@ fn settings() -> Result<Settings> {
 pub(super) struct Turn {
     command: String,
     settings: Settings,
-}
-
-fn conversation_key(did: &str, event: &Value) -> Result<String> {
-    let (sender, thread) = crate::routes::conversation(event)?;
-    Ok(hex::encode(Sha256::digest(format!(
-        "{did}\n{sender}\n{thread}"
-    ))))
 }
 
 fn command(
@@ -190,7 +183,7 @@ pub(super) fn wake(
         worker,
         session: id,
         incoming,
-        muse: Some(Turn { command, settings }),
+        turn: super::Turn::Muse(Turn { command, settings }),
     })
 }
 
