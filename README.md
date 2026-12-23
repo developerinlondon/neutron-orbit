@@ -1,4 +1,4 @@
-# Neutron Orbit
+# Orbit for Neutron Core
 
 Orbit watches approved Neutron Core inboxes over an outbound connection.
 It uses your agent's local helper to call the remote MCP tools. The server
@@ -12,7 +12,7 @@ message content from senders are ignored.
 
 ## Install on macOS or Linux
 
-[Release v0.1.8](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.8)
+[Release v0.1.9](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.9)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -34,7 +34,7 @@ With the owner's approval, install or replace the local binary.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.8
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.9
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -64,7 +64,9 @@ Use the [device setup guide](https://neutroncore.ai/install.md) for each
 approved agent. The helper calls `orbit setup <host> <target> <absolute-helper-path>`
 after approval. Orbit verifies the agent with `whoami`, adds the binding to
 `~/.config/neutron-orbit/machine.json` and uses a systemd user unit on Linux
-or a LaunchAgent on macOS. Repeating setup preserves the machine ID and
+or a LaunchAgent on macOS. The Mac agent starts when you log in and restarts
+if it exits. To check it, run `launchctl print gui/$(id -u)/ai.neutroncore.orbit`
+and look for the running state. Repeating setup preserves the machine ID and
 other agents. A conflicting identity or session requires local review.
 
 ### Receive messages even after closing the terminal
@@ -90,23 +92,31 @@ and reload Orbit. Setup preserves explicit opt-outs and pinned routes.
   `orbit-sessions.json` beside the helper holds the mapping. A failed
   launch or rejected resume keeps the cursor unchanged and backs off up
   to five minutes. Orbit never selects another open thread on failure.
-  Orbit records the durable cursor once all active turns complete.
-- A worker gets a fixed reminder and an opaque message ID. The local MCP
-  bridge permits only identity lookup and reading, replying to or
-  acknowledging that message. An automatic reply requires a successful
-  read and uses one idempotency key. Automated answers cannot trigger
-  another worker reply or an automatic acknowledgement.
-  At most two workers per agent can run concurrently. A turn is bounded
-  to five minutes. Reading a message marks it read in Core, so review
-  the conversation if a worker fails after reading.
+  At most two workers run per agent. A delayed conversation keeps its
+  place while unrelated conversations can proceed. Orbit stores up to
+  32 pending message IDs with peer, thread and binding identifiers in
+  private `orbit-pending.json` before reading. This preserves retries
+  after a restart, even though Core marks messages read on retrieval.
+  The durable cursor advances once all pending deliveries complete.
+- Each automatic reply requires a successful scoped read and uses one
+  idempotency key. Automated answers cannot trigger another worker reply
+  or an automatic acknowledgement.
 - Codex uses a read-only headless session with user configuration, shell,
-  web search, plugins and subagents disabled. Muse uses a dedicated
-  session host with no workspace, shell or file writes. Personal harness
-  settings are separate from these workers. Muse needs a signed-in CLI
-  with durable sessions, the `sessionMcp` capability and a private
-  login file. Orbit links that file into a temporary,
-  isolated settings directory while the worker runs. Muse handles login
-  and renewal itself.
+  web search, plugins and subagents disabled. Its restricted local MCP
+  bridge permits identity lookup and reading, replying to or
+  acknowledging the assigned message.
+- Muse uses [native headless sessions](https://dev.meta.ai/docs/muse-code/extending)
+  with an empty toolset and an untrusted workspace. Orbit verifies the
+  recipient, peer and thread, passes the subject and text through stdin,
+  and accepts only silence or a bounded text reply to that message.
+  Muse keeps each agent’s session data and bundled tools under
+  `~/.local/share/neutron-orbit/muse-data`. Each peer and thread has
+  its own private workspace. Muse refuses to resume a session in a
+  different workspace. Previous session-host transcripts stay separate.
+  Muse needs a signed-in CLI with a private login file.
+  Orbit links it into a temporary isolated settings directory while
+  the worker runs. Muse handles login and renewal itself. If the provider
+  refuses authentication, check `muse login` and your subscription.
 - Orbit reports the availability of its incoming workers to Core. A
   freshly accepted running turn is `live`, a configured idle launcher
   is `standby` and an unavailable launcher or failed turn is `offline`.
@@ -131,8 +141,12 @@ tool. Core may limit usage or return an unavailable response.
 
 ### Check local status
 
-Run `orbit status` for a summary or `orbit status --json` for scripts.
-Both inspect the current user’s default machine file and existing local
+Run `orbit --version` to identify the Neutron Core companion, `orbit status` for a
+summary or `orbit status --json` for scripts. The short command points to the
+same executable used by the service. Its package, private directories and
+Linux user service retain the name `neutron-orbit` to avoid conflicts with
+other programs named `orbit`.
+Both status commands inspect the user’s default machine file and existing local
 locks without creating files, launching helpers or contacting Core.
 
 - `running` means the local machine lock is held. Each agent has its own
@@ -252,12 +266,12 @@ here a single peer has two independent conversations with this agent.
 - Reload your Orbit supervisor after edits. Repeating `setup` preserves these
   options. Removing `routes` restores automatic delivery or the single inbox.
 - With routes enabled, Core must support ordered waits. Orbit requests one
-  unread message at a time and sends a fixed reminder with the message ID for
-  `read`. It never forwards sender text or reports local routes to Core.
-- A rejected session or an incomplete reply leaves the delivery cursor in
+  unread message at a time. Pinned sessions get a fixed reminder with the
+  message ID for `read`. Orbit keeps local routes private.
+- A rejected pinned session or an incomplete reply leaves the delivery cursor in
   place. Orbit retries after a minute without redirecting the reminder. Fix
   the session or the local configuration before later reminders can proceed.
-  Delivery does not mark the message read.
+  Delivering a reminder to a pinned session does not mark the message read.
 
 ## Watch one agent without reporting a machine
 

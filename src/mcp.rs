@@ -399,12 +399,13 @@ impl Bridge {
                 self.may_answer = false;
                 let result = call(name, args)?;
                 let message = &result["message"];
+                ensure!(message["id"] == *id, "wrong scoped message");
                 let original = message.get("in_reply_to") == Some(&Value::Null);
                 let manual = result
                     .get("automatic_reply")
                     .or_else(|| message.get("automatic_reply"));
-                self.may_answer = message["id"] == *id
-                    && (manual == Some(&Value::Bool(false)) || (manual.is_none() && original));
+                self.may_answer =
+                    manual == Some(&Value::Bool(false)) || (manual.is_none() && original);
                 Ok(result)
             }
             "reply" => {
@@ -588,6 +589,71 @@ pub(crate) fn ready(host: &str, did: &str) -> bool {
     profile(host).is_ok_and(|p| p.did == did && p.unchanged().is_ok())
 }
 
+// Muse's headless worker has no tools. Orbit alone reads the assigned
+// envelope and can carry out one narrowly validated reply after it exits.
+pub(crate) struct Incoming {
+    profile: Profile,
+    bridge: Bridge,
+}
+
+impl Incoming {
+    pub(crate) fn read(did: &str, event: &Value) -> Result<(Self, Value)> {
+        let profile = profile("muse")?;
+        ensure!(profile.did == did, "wrong local identity");
+        let (sender, thread) = crate::routes::conversation(event)?;
+        let id = event["messageId"]
+            .as_str()
+            .filter(|s| ulid(s))
+            .context("missing message")?;
+        let mut bridge = Bridge {
+            message: Some(id.to_owned()),
+            ..Default::default()
+        };
+        let result = bridge.tools("read", &json!({"id":id}), |name, args| {
+            profile.call(name, args)
+        })?;
+        let data = content(&result["message"], did, sender, thread, bridge.may_answer)?;
+        Ok((Self { profile, bridge }, data))
+    }
+
+    pub(crate) fn reply(mut self, body: &str) -> Result<()> {
+        if !self.bridge.may_answer {
+            // A successful read of an automated answer never starts a reply loop.
+            return Ok(());
+        }
+        let args = json!({"id":self.bridge.message,"body":body});
+        self.bridge
+            .tools("reply", &args, |name, args| self.profile.call(name, args))?;
+        Ok(())
+    }
+}
+
+fn content(
+    message: &Value,
+    did: &str,
+    sender: &str,
+    thread: &str,
+    may_reply: bool,
+) -> Result<Value> {
+    ensure!(
+        message["recipient"]["did"] == did
+            && message["thread_id"] == thread
+            && message["sender"]["did"] == sender
+            && message["sender"]["verified"] == true
+            && message["body"]["trust"] == "untrusted_data",
+        "message does not match the delivery"
+    );
+    let subject = message["subject"].as_str().unwrap_or_default();
+    let body = message["body"]["content"]
+        .as_str()
+        .context("missing body")?;
+    ensure!(
+        subject.len() + body.len() <= 65536,
+        "message too large for automatic response"
+    );
+    Ok(json!({"may_reply":may_reply,"untrusted_data":{"subject":subject,"text":body}}))
+}
+
 fn start(host: &str) -> Result<()> {
     let profile = profile(host)?;
     let present =
@@ -618,6 +684,32 @@ mod tests {
 
     const ID: &str = "01KDAT08FJN86F52M1H0HDHNW1";
     const OTHER: &str = "01KDAT08FJN86F52M1H0HDHNW2";
+
+    #[test]
+    fn a_muse_worker_receives_only_verified_matching_text() {
+        let mut message = json!({"thread_id":ID,"recipient":{"did":"did:key:zAgent"},
+            "sender":{"verified":true,"did":"did:key:zSender","owner_did":"private"},
+            "subject":"Test","body":{"content":"hi","trust":"untrusted_data"},
+            "parts":[{"url":"private"}]});
+        let read =
+            |message: &Value| content(message, "did:key:zAgent", "did:key:zSender", ID, false);
+        assert_eq!(
+            read(&message).unwrap(),
+            json!({"may_reply":false,"untrusted_data":{"subject":"Test","text":"hi"}})
+        );
+        for path in [
+            "/sender/verified",
+            "/sender/did",
+            "/recipient/did",
+            "/thread_id",
+            "/body/trust",
+        ] {
+            let value = message.pointer(path).unwrap().clone();
+            *message.pointer_mut(path).unwrap() = Value::Null;
+            assert!(read(&message).is_err());
+            *message.pointer_mut(path).unwrap() = value;
+        }
+    }
 
     fn tool(name: &str, args: Value) -> Value {
         json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":name,"arguments":args}})

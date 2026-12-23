@@ -57,33 +57,27 @@ impl Worker {
         Ok(())
     }
 
-    pub fn write(&mut self, value: &Value) -> Result<()> {
-        let input = self.child.stdin.as_mut().context("no session host input")?;
-        writeln!(input, "{value}")?;
-        input.flush()?;
+    pub fn prompt_until(&mut self, text: String, until: Instant) -> Result<()> {
+        let mut input = self.child.stdin.take().context("no worker input")?;
+        let (sender, written) = sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = sender.send(input.write_all(text.as_bytes()));
+        });
+        written.recv_timeout(until.saturating_duration_since(Instant::now()))??;
         Ok(())
     }
 
-    pub fn result(&self, id: u64, until: Instant) -> Result<Value> {
-        loop {
-            let frame = self.next(until)?;
-            if frame.get("id").is_none() {
-                continue;
-            }
-            ensure!(
-                frame.get("method").is_none() && frame["id"] == id && frame["result"].is_object(),
-                "unexpected session host response"
-            );
-            return Ok(frame["result"].clone());
-        }
-    }
-
-    pub fn finish(&mut self) {
+    pub fn finish(&mut self) -> Result<()> {
         self.child.stdin.take();
         let end = Instant::now() + std::time::Duration::from_secs(2);
         while Instant::now() < end && self.child.try_wait().is_ok_and(|s| s.is_none()) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        ensure!(
+            self.child.try_wait()?.is_some_and(|s| s.success()),
+            "worker did not exit successfully"
+        );
+        Ok(())
     }
 }
 

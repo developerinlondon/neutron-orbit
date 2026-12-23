@@ -41,6 +41,7 @@ jobs:
           if [ "$(uname -m)" = "${{ matrix.arch }}" ]; then
             mise exec -- moon run orbit:fmt orbit:clippy orbit:test orbit:build
             target/release/neutron-orbit --help
+            target/release/neutron-orbit --version
           else
             test "${{ matrix.arch }}" = arm64
             target=aarch64-apple-darwin
@@ -51,6 +52,11 @@ jobs:
             lipo target/release/neutron-orbit -verify_arch arm64
           fi
           file target/release/neutron-orbit
+      - name: Verify startup and recovery with real launchd
+        if: runner.os == 'macOS' && (matrix.arch == 'x86_64' || github.event_name == 'workflow_dispatch')
+        env:
+          ORBIT_LAUNCHD_TEST: ${{ runner.environment }}
+        run: mise exec -- moon run orbit:launchd
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' || matrix.arch == 'arm64'
         with:

@@ -8,7 +8,7 @@ use crate::{routes, setup};
 use anyhow::{Context, Result, ensure};
 use process::Worker as Process;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
@@ -41,22 +41,17 @@ impl<'a> Scope<'a> {
 struct Job {
     worker: Process,
     session: String,
-    turn: Option<String>,
-    settings: Option<muse::Settings>,
+    muse: Option<muse::Turn>,
 }
 
 impl Job {
     fn finish(mut self) -> Result<()> {
         let until = Instant::now() + Duration::from_secs(300);
-        if let Some(id) = self.turn {
-            muse::finish(&mut self.worker, &self.session, &id, until)?;
-        } else {
-            codex::finish(&self.worker, until)?;
+        if let Some(turn) = self.muse {
+            return turn.finish(&mut self.worker, &self.session, until);
         }
-        self.worker.finish();
-        if let Some(settings) = &self.settings {
-            settings.check()?;
-        }
+        codex::finish(&self.worker, until)?;
+        let _ = self.worker.finish();
         Ok(())
     }
 }
@@ -90,75 +85,193 @@ fn lookup<'a>(state: &'a Value, did: &str, host: &str, event: &Value) -> Result<
     Ok(found)
 }
 
+#[derive(Debug)]
+struct Blocked;
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("provider refused the session")
+    }
+}
+
+impl std::error::Error for Blocked {}
+
+const MAX_PENDING: usize = 32;
+
+struct Delivery {
+    event: Value,
+    due: Instant,
+    delay: u64,
+    task: Option<JoinHandle<Result<()>>>,
+}
+
+impl Delivery {
+    fn new(event: &Value) -> Result<Self> {
+        let (sender, thread) = routes::conversation(event)?;
+        ensure!(
+            event["messageId"].as_str().is_some_and(routes::ulid),
+            "invalid notice"
+        );
+        Ok(Self {
+            event: json!({"messageId":event["messageId"],"senderDid":sender,"threadId":thread}),
+            due: Instant::now(),
+            delay: 0,
+            task: None,
+        })
+    }
+
+    fn retry(&mut self, blocked: bool) {
+        if blocked {
+            eprintln!(
+                "Orbit worker access denied. Check the harness sign-in and subscription. Retrying in five minutes."
+            );
+            self.delay = 300;
+        } else {
+            self.delay = (self.delay.max(5) * 2).min(300);
+            eprintln!(
+                "Orbit worker unavailable. Retrying this conversation in {} seconds.",
+                self.delay
+            );
+        }
+        self.due = Instant::now() + Duration::from_secs(self.delay);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Workers {
-    jobs: HashMap<String, JoinHandle<Result<()>>>,
+    pending: Vec<Delivery>,
+    changed: bool,
     accepted: Option<SystemTime>,
-    failed: bool,
-    interrupted: bool,
-    backoff: Option<u64>,
-    retry_after: Option<Instant>,
+    blocked: Option<Instant>,
 }
 
 impl Drop for Workers {
     fn drop(&mut self) {
-        // A helper error can unwind the listener while a turn is still active.
-        // Finish it before releasing this profile lock or changing binaries.
-        for (_, job) in self.jobs.drain() {
-            let _ = job.join();
+        // Never release this profile lock while a worker is still running.
+        for task in self.pending.iter_mut().filter_map(|row| row.task.take()) {
+            let _ = task.join();
         }
     }
 }
 
 impl Workers {
-    fn reap(&mut self) {
-        let finished: Vec<_> = self
-            .jobs
-            .iter()
-            .filter(|(_, job)| job.is_finished())
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in finished {
-            if let Some(job) = self.jobs.remove(&key)
-                && !matches!(job.join(), Ok(Ok(())))
-            {
-                self.failed = true;
-                self.interrupted = true;
-                eprintln!(
-                    "Orbit worker stopped before completing the accepted turn. Check the local harness and unread inbox."
-                );
+    pub fn restore(
+        dir: &Path,
+        binding: &Value,
+        routes: &routes::Routes,
+        after: &mut Option<String>,
+    ) -> Result<Self> {
+        let mut workers = Self::default();
+        if !routes.automatic {
+            return Ok(workers);
+        }
+        let Some(text) = setup::read(&dir.join("orbit-pending.json"), true)? else {
+            return Ok(workers);
+        };
+        let saved: Value = serde_json::from_str(&text)?;
+        let rows = saved["events"]
+            .as_array()
+            .context("missing pending deliveries")?;
+        ensure!(
+            rows.len() <= MAX_PENDING && (rows.is_empty() || saved["binding"] == *binding),
+            "pending deliveries belong to another binding"
+        );
+        let committed = after.clone();
+        for row in rows {
+            let delivery = Delivery::new(row)?;
+            let id = row["messageId"]
+                .as_str()
+                .context("invalid pending message")?;
+            if Some(id) <= committed.as_deref() {
+                workers.changed = true;
+                continue;
             }
+            ensure!(
+                Some(id) > after.as_deref() && routes.session(row)?.is_none(),
+                "pending deliveries conflict with the current routes"
+            );
+            *after = Some(id.to_owned());
+            workers.pending.push(delivery);
         }
+        Ok(workers)
     }
 
-    fn retry(&mut self) -> u64 {
-        let retry = (self.backoff.unwrap_or(5) * 2).min(300);
-        self.backoff = Some(retry);
-        retry
+    pub fn persist(&mut self, dir: &Path, binding: &Value) -> Result<()> {
+        if self.changed {
+            let path = dir.join("orbit-pending.json");
+            let previous = setup::read(&path, true)?;
+            let rows: Vec<_> = self.pending.iter().map(|row| &row.event).collect();
+            let saved = json!({"binding":binding,"events":rows});
+            setup::save(&path, &saved.to_string(), previous.as_deref())?;
+            self.changed = false;
+        }
+        Ok(())
     }
 
-    // Keep an in-memory high-water mark to let two conversations progress
-    // together. A failed turn rewinds to the last durable delivery record.
-    pub fn checkpoint(&mut self, after: &mut Option<String>, saved: &Option<String>) -> bool {
-        self.reap();
-        if !self.jobs.is_empty() {
-            return false;
-        }
-        if self.interrupted {
-            self.interrupted = false;
-            after.clone_from(saved);
-            self.retry_after = Some(Instant::now() + Duration::from_secs(self.retry()));
-            return false;
-        }
-        if after != saved {
-            self.backoff = None;
-            return true;
-        }
-        false
+    pub fn checkpoint(&mut self) -> bool {
+        self.pending.retain_mut(|row| {
+            let Some(task) = row.task.take_if(|task| task.is_finished()) else {
+                return true;
+            };
+            match task.join() {
+                Ok(Ok(())) => {
+                    self.changed = true;
+                    false
+                }
+                result => {
+                    let blocked = matches!(result, Ok(Err(ref err)) if err.is::<Blocked>());
+                    row.retry(blocked);
+                    if blocked {
+                        self.blocked = Some(row.due);
+                    }
+                    true
+                }
+            }
+        });
+        self.pending.is_empty()
     }
 
     pub fn busy(&self) -> bool {
-        !self.jobs.is_empty()
+        self.pending.iter().any(|row| row.task.is_some())
+    }
+
+    pub fn enqueue(&mut self, event: &Value) -> Result<bool> {
+        if self.pending.len() >= MAX_PENDING {
+            return Ok(false);
+        }
+        self.pending.push(Delivery::new(event)?);
+        self.changed = true;
+        Ok(true)
+    }
+
+    fn next_ready(&self) -> Option<usize> {
+        let now = Instant::now();
+        if self.blocked.is_some_and(|until| until > now)
+            || self.pending.iter().filter(|row| row.task.is_some()).count() >= 2
+        {
+            return None;
+        }
+        self.pending.iter().enumerate().find_map(|(i, row)| {
+            let earlier = self.pending[..i].iter().any(|prior| {
+                prior.event["threadId"] == row.event["threadId"]
+                    && prior.event["senderDid"] == row.event["senderDid"]
+            });
+            (!earlier && row.task.is_none() && row.due <= now).then_some(i)
+        })
+    }
+
+    pub fn schedule(&mut self, dir: &Path, did: &str, host: &str) {
+        for _ in 0..2 {
+            let Some(i) = self.next_ready() else { break };
+            let row = &mut self.pending[i];
+            match Self::wake(dir, did, host, &row.event) {
+                Ok(job) => {
+                    row.task = Some(std::thread::spawn(move || job.finish()));
+                    self.accepted = Some(SystemTime::now());
+                }
+                Err(_) => row.retry(false),
+            }
+        }
     }
 
     pub fn report(&mut self, host: &str, auto: bool, report: &mut Value) {
@@ -173,7 +286,10 @@ impl Workers {
             .accepted
             .filter(|time| time.elapsed().is_ok_and(|d| d.as_secs() < 110));
         if let Some(time) = seen
-            && self.jobs.values().any(|j| !j.is_finished())
+            && self
+                .pending
+                .iter()
+                .any(|row| row.task.as_ref().is_some_and(|job| !job.is_finished()))
         {
             report["availability"] = json!("live");
             report["session_seen"] = json!(
@@ -191,7 +307,9 @@ impl Workers {
                             .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
                 })
             });
-            report["availability"] = json!(if self.failed || !installed {
+            report["availability"] = json!(if self.pending.iter().any(|row| row.delay > 0)
+                || !installed
+            {
                 "offline"
             } else {
                 "standby"
@@ -199,38 +317,7 @@ impl Workers {
         }
     }
 
-    pub fn deliver(&mut self, dir: &Path, did: &str, host: &str, event: &Value) -> bool {
-        if self.interrupted {
-            std::thread::sleep(Duration::from_secs(2));
-            return false;
-        }
-        if let Some(deadline) = self.retry_after
-            && deadline > Instant::now()
-        {
-            std::thread::sleep(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_secs(25)),
-            );
-            return false;
-        }
-        let delay = match self.wake(dir, did, host, event) {
-            Ok(true) => return true,
-            Ok(false) => 2,
-            Err(_) => {
-                eprintln!(
-                    "Automatic worker unavailable. Retrying the same conversation without redirecting it."
-                );
-                self.retry()
-            }
-        };
-        std::thread::sleep(Duration::from_secs(delay.min(25)));
-        self.retry_after = Some(Instant::now() + Duration::from_secs(delay.saturating_sub(25)));
-        false
-    }
-
-    fn wake(&mut self, dir: &Path, did: &str, host: &str, event: &Value) -> Result<bool> {
-        self.failed = true;
+    fn wake(dir: &Path, did: &str, host: &str, event: &Value) -> Result<Job> {
         ensure!(
             crate::mcp::ready(host, did),
             "approved local bridge unavailable"
@@ -247,10 +334,6 @@ impl Workers {
             None => json!({"did":did,"host":host,"sessions":[]}),
         };
         let session = lookup(&state, did, host, event)?;
-        if self.jobs.len() >= 2 || session.is_some_and(|s| self.jobs.contains_key(s)) {
-            self.failed = false;
-            return Ok(false);
-        }
         let home = std::env::var_os("HOME").context("missing HOME")?;
         let workspace = Path::new(&home)
             .join(".local/share/neutron-orbit/workers")
@@ -272,7 +355,7 @@ impl Workers {
         let until = Instant::now() + Duration::from_secs(45);
         let job = match host {
             "codex" => codex::wake(&scope, session, until)?,
-            "muse" => muse::wake(&scope, session, until)?,
+            "muse" => muse::wake(&scope, event, session, until)?,
             _ => anyhow::bail!("unsupported automatic listener"),
         };
         if session.is_none() {
@@ -285,13 +368,7 @@ impl Workers {
             lookup(&state, did, host, event)?;
             setup::save(&path, &state.to_string(), previous.as_deref())?;
         }
-        self.jobs.insert(
-            job.session.clone(),
-            std::thread::spawn(move || job.finish()),
-        );
-        self.accepted = Some(SystemTime::now());
-        self.failed = false;
-        Ok(true)
+        Ok(job)
     }
 }
 
@@ -319,30 +396,56 @@ mod tests {
         assert!(lookup(&state, did, host, &row).is_err());
     }
 
+    fn event(last: u8, thread: u8) -> Value {
+        json!({"messageId": format!("01KDAT08FJN86F52M1H0HDHNW{last}"),
+            "threadId":format!("01KDAT08FJN86F52M1H0HDHNW{thread}"),
+            "senderDid":"did:key:zPeer","body":"private test","target":"malicious"})
+    }
+
     #[test]
-    fn failed_turn_rewinds_a_provisional_cursor_before_retry() {
+    fn failed_turn_preserves_order_without_blocking_a_different_thread() {
         let mut workers = Workers::default();
+        for row in [event(1, 1), event(2, 1), event(3, 3)] {
+            assert!(workers.enqueue(&row).unwrap());
+        }
         let job = std::thread::spawn(|| anyhow::bail!("fixture worker exited"));
         while !job.is_finished() {
             std::thread::yield_now();
         }
-        workers.jobs.insert("private".to_owned(), job);
-        let prior = Some("previous".to_owned());
-        let mut after = Some("accepted".to_owned());
-        assert!(!workers.checkpoint(&mut after, &prior));
-        assert_eq!(after, prior);
-        assert!(workers.failed && workers.retry_after.is_some());
+        workers.pending[0].task = Some(job);
+        assert!(!workers.checkpoint());
+        assert_eq!(workers.next_ready(), Some(2));
+        workers.pending[0].due = Instant::now();
+        assert_eq!(workers.next_ready(), Some(0));
+        workers.pending[0].retry(true);
+        workers.blocked = Some(workers.pending[0].due);
+        assert_eq!(workers.next_ready(), None);
+        let mut report = json!({});
+        workers.report("muse", true, &mut report);
+        assert_eq!(report, json!({"availability":"offline"}));
     }
 
     #[test]
-    fn a_listener_heartbeat_and_an_old_session_are_not_live_evidence() {
+    fn restart_preserves_pending_ids_without_content_and_rejects_rebinding() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let routes = routes::Routes::parse("muse", &json!({"auto_sessions":true})).unwrap();
+        let binding = json!(["did:key:zMe", "muse", "inbox"]);
         let mut workers = Workers::default();
-        let mut report = json!({});
-        workers.report("codex", false, &mut report);
-        assert!(report.get("availability").is_none());
-        workers.accepted = Some(SystemTime::now() - Duration::from_secs(130));
-        workers.failed = true;
-        workers.report("codex", true, &mut report);
-        assert_eq!(report, json!({"availability":"offline"}));
+        workers.enqueue(&event(1, 1)).unwrap();
+        workers.persist(&dir, &binding).unwrap();
+        let path = dir.join("orbit-pending.json");
+        let text = setup::read(&path, true).unwrap().unwrap();
+        assert!(!text.contains("private") && !text.contains("malicious"));
+        let mut after = None;
+        assert!(Workers::restore(&dir, &json!(["other"]), &routes, &mut after).is_err());
+        let again = Workers::restore(&dir, &binding, &routes, &mut after).unwrap();
+        assert_eq!(again.next_ready(), Some(0));
+        assert_eq!(after.as_deref(), event(1, 1)["messageId"].as_str());
+        let mut done = Workers::restore(&dir, &binding, &routes, &mut after).unwrap();
+        assert!(done.checkpoint());
+        done.persist(&dir, &binding).unwrap();
+        assert!(!fs::read_to_string(path).unwrap().contains("messageId"));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

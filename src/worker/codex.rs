@@ -76,8 +76,7 @@ pub(super) fn wake(scope: &Scope<'_>, session: Option<&str>, deadline: Instant) 
     Ok(Job {
         worker,
         session: id.to_owned(),
-        turn: None,
-        settings: None,
+        muse: None,
     })
 }
 

@@ -17,6 +17,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 const USAGE: &str = "Usage: orbit status [--json]
+       orbit --version
        orbit <recipient-did|--test-session> <host> <target>
        orbit watch <recipient-did> <host> <target> <absolute-helper-path>
        orbit setup <host> <target> <absolute-helper-path> [--auto-sessions]
@@ -154,6 +155,10 @@ fn notify(host: &str, session: &str, notice: &str, resume: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if matches!(args.as_slice(), [flag] if flag == "--version" || flag == "-V") {
+        println!("Orbit {} (Neutron Core)", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
         println!("{USAGE}");
         println!("Check local listener status without contacting Core or a harness.");
