@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Instant;
@@ -45,15 +45,6 @@ impl Worker {
         self.frames
             .recv_timeout(until.saturating_duration_since(Instant::now()))
             .context("worker timed out or closed")
-    }
-
-    pub fn prompt(&mut self, text: &str) -> Result<()> {
-        self.child
-            .stdin
-            .take()
-            .context("no worker input")?
-            .write_all(text.as_bytes())?;
-        Ok(())
     }
 
     pub fn finish(&mut self) -> Result<()> {

@@ -1,16 +1,16 @@
-use super::{Job, Process, Scope};
+use super::{Intent, Job, Process, Scope, intent, message_input};
 use anyhow::{Result, bail, ensure};
-use std::process::{Command, Stdio};
+use serde_json::Value;
+use std::process::Command;
 use std::time::Instant;
 
-fn command(scope: &Scope<'_>, session: Option<&str>) -> Result<Command> {
+fn command(scope: &Scope<'_>, session: Option<&str>) -> Command {
     let mut cmd = Command::new("codex");
     cmd.current_dir(scope.dir).args([
         "exec",
         "--ignore-user-config",
         "--sandbox",
         "read-only",
-        "--no-subagents",
         "--web-search",
         "disabled",
         "--disable",
@@ -24,67 +24,72 @@ fn command(scope: &Scope<'_>, session: Option<&str>) -> Result<Command> {
         "--json",
         "--skip-git-repo-check",
     ]);
-    let executable = crate::update::executable()?;
-    cmd.args([
-        "-c",
-        &format!(
-            "mcp_servers.neutron-core.command={}",
-            serde_json::to_string(&executable)?
-        ),
-    ]);
-    cmd.args([
-        "-c",
-        r#"mcp_servers.neutron-core.args=["mcp","codex"]"#,
-        "-c",
-        "mcp_servers.neutron-core.required=true",
-        "-c",
-        r#"mcp_servers.neutron-core.enabled_tools=["whoami","read","reply","ack"]"#,
-    ]);
-    for (key, value) in scope.env() {
-        cmd.args([
-            "-c",
-            &format!(
-                "mcp_servers.neutron-core.env.{key}={}",
-                serde_json::to_string(value)?
-            ),
-        ]);
-    }
     if let Some(id) = session {
-        cmd.args(["resume", id]);
+        // --no-subagents is only accepted for fresh exec prompts.
+        cmd.args([
+            "--disable",
+            "multi_agent",
+            "--disable",
+            "multi_agent_v2",
+            "resume",
+            id,
+        ]);
     } else {
-        cmd.arg("--no-read-memories");
+        cmd.args(["--no-subagents", "--no-read-memories"]);
     }
-    cmd.arg("-").stdin(Stdio::piped());
-    Ok(cmd)
+    cmd.arg("-");
+    cmd
 }
 
-pub(super) fn wake(scope: &Scope<'_>, session: Option<&str>, deadline: Instant) -> Result<Job> {
-    let mut worker = Process::spawn(&mut command(scope, session)?)?;
-    worker.prompt(&scope.reminder())?;
-    let started = worker.next(deadline)?;
+fn start(worker: &Process, deadline: Instant) -> Result<Value> {
+    loop {
+        let frame = worker.next(deadline)?;
+        if frame["type"] != "item.completed" || frame["item"]["type"] != "error" {
+            return Ok(frame);
+        }
+        // Codex emits non-fatal configuration notices as error items.
+    }
+}
+
+pub(super) fn wake(
+    scope: &Scope<'_>,
+    event: &Value,
+    session: Option<&str>,
+    deadline: Instant,
+) -> Result<Job> {
+    let (incoming, data) = crate::mcp::Incoming::read("codex", scope.did, event)?;
+    let worker = Process::spawn(command(scope, session).stdin(message_input(scope.dir, &data)?))?;
+    let started = start(&worker, deadline)?;
     let id = started["thread_id"].as_str().unwrap_or_default();
     ensure!(
         started["type"] == "thread.started" && session.is_none_or(|s| s == id),
         "unexpected Codex worker"
     );
     crate::validate("codex", id)?;
-    let first = worker.next(deadline)?;
     ensure!(
-        first["type"] == "turn.started",
+        start(&worker, deadline)?["type"] == "turn.started",
         "Codex did not accept the turn"
     );
     Ok(Job {
         worker,
         session: id.to_owned(),
+        incoming,
         muse: None,
     })
 }
 
-pub(super) fn finish(worker: &Process, timeout: Instant) -> Result<()> {
+pub(super) fn finish(worker: &mut Process, timeout: Instant) -> Result<Intent> {
+    let mut answer = Value::Null;
     loop {
         let frame = worker.next(timeout)?;
         match frame["type"].as_str() {
-            Some("turn.completed") => return Ok(()),
+            Some("item.completed") if frame["item"]["type"] == "agent_message" => {
+                answer = frame["item"]["text"].clone();
+            }
+            Some("turn.completed") => {
+                worker.finish()?;
+                return intent(&answer);
+            }
             Some("error" | "turn.failed") => bail!("Codex worker failed"),
             _ => {}
         }
@@ -95,22 +100,20 @@ pub(super) fn finish(worker: &Process, timeout: Instant) -> Result<()> {
 mod tests {
     use super::*;
     use std::path::Path;
+
     #[test]
-    fn restricts_the_bridge_for_every_resume() {
+    fn restricted_resumes_never_add_a_tool_bridge_or_use_an_unrelated_session() {
         let scope = Scope {
             dir: Path::new("/empty"),
             did: "did:key:zExample",
-            id: "01KDAT08FJN86F52M1H0HDHNW1",
         };
         let target = "39d74411-b5ca-418f-beed-7b340cb774e5";
-        let cmd = command(&scope, Some(target)).unwrap();
+        let cmd = command(&scope, Some(target));
         let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
         assert!(args.contains(&"--ignore-user-config") && args.contains(&"read-only"));
-        assert!(
-            args.iter()
-                .any(|arg| arg.contains("NEUTRON_ORBIT_RESTRICTED"))
-        );
+        assert!(!args.iter().any(|arg| arg.contains("mcp_servers")));
         assert!(args.ends_with(&["resume", target, "-"]));
-        assert!(!args.contains(&"--last"));
+        assert!(!args.contains(&"--last") && !args.contains(&"--no-subagents"));
+        assert!(args.contains(&"multi_agent") && args.contains(&"multi_agent_v2"));
     }
 }
