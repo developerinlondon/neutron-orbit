@@ -243,10 +243,22 @@ case "$*" in
     *) exit 11;;
 esac
 while [ "$#" -gt 2 ]; do shift; done
-case "$first:$1" in 1:--session-id|0:--resume) ;; *) exit 12;; esac
+case "$first:$1" in
+    1:--session-id|0:--resume) ;;
+    1:--resume) [ -e "$root/restart" ] || exit 13;;
+    *) exit 12;;
+esac
 sid=$2
 echo "$sid $PWD" >> "$root/frames"
-printf '%s\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","tools":[],"mcp_servers":[],"permissionMode":"dontAsk"}' '{"type":"result","subtype":"success","session_id":"'"$sid"'","is_error":false,"result":"{\"action\":\"reply\",\"body\":\"hello\"}"}'
+if [ "$HOME" = "$root" ] && [ "$1" = --session-id ]; then
+    echo '{"type":"system","subtype":"ui_invalidate","session_id":"'"$sid"'"}'
+fi
+echo '{"type":"system","subtype":"init","session_id":"'"$sid"'","tools":[],"mcp_servers":[],"permissionMode":"dontAsk"}'
+for tick in 1 2 3 4 5 6 7 8 9 10; do
+    [ -e "$root/hold" ] || break
+    /bin/sleep 0.3
+done
+printf '%s\n' '{"type":"result","subtype":"success","session_id":"'"$sid"'","is_error":false,"result":"{\"action\":\"reply\",\"body\":\"hello\"}"}'
 "#;
 
 #[test]
@@ -293,5 +305,43 @@ fn manual_policy_leaves_pending_delivery_unread_and_untouched() {
     assert_eq!(fs::read_to_string(pending).unwrap(), queue.to_string());
     assert!(!f.dir.join("waits").exists());
     assert!(!f.dir.join("frames").exists());
+    assert!(!f.dir.join("replies").exists());
+}
+
+#[test]
+fn policy_change_during_a_turn_rejects_the_stale_reply_and_resumes_after_restart() {
+    let f = Test::new("claude", NATIVE);
+    let hold = f.dir.join("hold");
+    file(&hold, "", 0o600);
+    let mut child = f.launch();
+    let wait = |path: &Path, needle: &str| {
+        let until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < until {
+            if fs::read_to_string(path).is_ok_and(|s| s.contains(needle)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        false
+    };
+    let accepted = wait(&f.helper.with_file_name("orbit-sessions.json"), THREAD);
+    let mut config: Value = serde_json::from_slice(&fs::read(&f.config).unwrap()).unwrap();
+    config["agents"][0]["execution"] = json!("read-only");
+    let changed = f.dir.join("changed");
+    file(&changed, &config.to_string(), 0o600);
+    fs::rename(changed, &f.config).unwrap();
+    fs::remove_file(hold).unwrap();
+    let blocked = wait(&f.dir.join("waits"), r#""availability":"offline""#);
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert!(accepted && blocked);
+    assert!(!f.dir.join("replies").exists());
+    let pending = fs::read_to_string(f.helper.with_file_name("orbit-pending.json")).unwrap();
+    assert!(pending.contains(FIRST));
+    file(&f.dir.join("restart"), "", 0o600);
+    f.wait_for_turns();
+    let lines = fs::read_to_string(f.dir.join("frames")).unwrap();
+    assert_eq!(lines.lines().count(), 3);
+    assert!(lines.lines().all(|row| Some(row) == lines.lines().next()));
     assert!(!f.dir.join("replies").exists());
 }

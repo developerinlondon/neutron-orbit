@@ -213,7 +213,16 @@ pub(super) fn wake(
         _ => bail!("unsupported automatic listener"),
     }
     let worker = Process::spawn(cmd.stdin(message_input(&dir, &data)?))?;
-    let (turn, id) = Turn::start(host, &worker.next(deadline)?, expected.as_deref())?;
+    let mut frame = worker.next(deadline)?;
+    // Claude may invalidate its session list before publishing init.
+    if host == "claude" && frame["type"] == "system" && frame["subtype"] == "ui_invalidate" {
+        ensure!(
+            frame["session_id"].as_str() == expected.as_deref(),
+            "unexpected Claude prelude"
+        );
+        frame = worker.next(deadline)?;
+    }
+    let (turn, id) = Turn::start(host, &frame, expected.as_deref())?;
     Ok(Job {
         worker,
         incoming,
