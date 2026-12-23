@@ -139,7 +139,11 @@ tool. Core may limit usage or return an unavailable response.
 
 ### Check local status
 
-Run `orbit status` for a summary or `orbit status --json` for scripts.
+Run `orbit --version` to identify the Neutron Core companion, `orbit status` for a
+summary or `orbit status --json` for scripts. The short command points to the
+same executable used by the service. Its package, private directories and
+Linux user service retain the name `neutron-orbit` to avoid conflicts with
+other programs named `orbit`.
 Both inspect the current user’s default machine file and existing local
 locks without creating files, launching helpers or contacting Core.
 

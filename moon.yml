@@ -21,6 +21,10 @@ tasks:
     command: "cargo test --locked"
     options:
       cache: false
+  launchd:
+    command: "cargo test --locked --test launchd -- --ignored --nocapture"
+    options:
+      cache: false
   build:
     command: "cargo build --locked --release"
     options:
