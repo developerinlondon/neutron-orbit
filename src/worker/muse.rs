@@ -87,7 +87,7 @@ fn open(scope: &Scope<'_>, session: Option<&str>) -> Result<Value> {
     let mut params = json!({
         "commandId": command_id(),
         "config":{"mcpServers":{"orbit":{
-            "transport":"stdio","command":std::env::current_exe()?,"args":["mcp","muse"],
+            "transport":"stdio","command":crate::update::executable()?,"args":["mcp","muse"],
             "env":env,"framing":"lineDelimitedJson","mode":"required"
         }}}
     });

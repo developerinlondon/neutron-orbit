@@ -56,12 +56,34 @@ fn lock(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
+fn wait(helper: &Path, mut args: Value, legacy_until: &mut Instant) -> Result<Value> {
+    if args["orbit"].get("update").is_none() {
+        return call(helper, "wait_for_message", args);
+    }
+    let response = call(helper, "wait_for_message", args.clone());
+    if response.is_ok() {
+        return response;
+    }
+    // Older servers validate the heartbeat strictly. Retry the same cursor
+    // without optional status fields, never without ordered routing.
+    if let Some(report) = args["orbit"].as_object_mut() {
+        for field in ["availability", "session_seen", "update"] {
+            report.remove(field);
+        }
+    }
+    let response = call(helper, "wait_for_message", args);
+    if response.is_ok() {
+        *legacy_until = Instant::now() + Duration::from_secs(300);
+    }
+    response
+}
+
 pub fn run(
     did: &str,
     host: &str,
     target: &str,
     helper: &Path,
-    orbit: Option<&Value>,
+    orbit: Option<(&Value, &crate::machine::Runtime<'_>)>,
     routes: &Routes,
 ) -> Result<()> {
     ensure!(
@@ -87,6 +109,7 @@ pub fn run(
         Err(e) => return Err(e.into()),
     };
     let mut failures = 0;
+    let mut legacy_until = Instant::now();
     let mut committed = after.clone();
     let mut workers = crate::worker::Workers::default();
     loop {
@@ -102,16 +125,32 @@ pub fn run(
             fs::rename(temp, &cursor)?;
             committed.clone_from(&after);
         }
+        if orbit
+            .is_some_and(|(_, runtime)| runtime.stopping.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            if workers.busy() {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            return Ok(());
+        }
         let start = Instant::now();
         let mut args = json!({"recipient":did, "after":after});
-        if let Some(report) = orbit {
+        if let Some((report, runtime)) = orbit {
             args["orbit"] = report.clone();
-            workers.report(host, routes.automatic, &mut args["orbit"]);
+            if start >= legacy_until {
+                workers.report(host, routes.automatic, &mut args["orbit"]);
+                args["orbit"]["update"] = json!(
+                    runtime
+                        .install
+                        .map_or_else(|| "managed".to_string(), crate::update::Install::summary)
+                );
+            }
         }
         if routes.ordered() {
             args["ordered"] = json!(true);
         }
-        let response = match call(helper, "wait_for_message", args) {
+        let response = match wait(helper, args, &mut legacy_until) {
             Ok(value) => value,
             Err(e) if failures >= 5 => {
                 return Err(e.context("reconnect this agent and restart Orbit"));

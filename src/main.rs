@@ -5,6 +5,7 @@ mod mcp;
 mod routes;
 mod setup;
 mod status;
+mod update;
 mod watch;
 mod worker;
 
@@ -167,9 +168,9 @@ fn main() -> Result<()> {
         };
     }
     if let [mode, path] = args.as_slice()
-        && mode == "serve"
+        && matches!(mode.as_str(), "serve" | "--trial-serve")
     {
-        return machine::serve(path.as_ref());
+        return machine::serve(path.as_ref(), mode == "--trial-serve");
     }
     if let [mode, host] = args.as_slice()
         && mode == "mcp"

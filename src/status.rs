@@ -64,6 +64,17 @@ fn notice(path: &Path, owner: u32, agent: &Binding) -> Result<(&'static str, Opt
     Ok(("recorded", Some(age)))
 }
 
+fn update(home: &Path, owner: u32) -> Result<String> {
+    if !crate::setup::user_service(home)? {
+        return Ok("managed".to_string());
+    }
+    let path = home.join(".config/neutron-orbit/update.json");
+    let Some(file) = private(&path, owner)? else {
+        return Ok("waiting".to_string());
+    };
+    Ok(crate::update::status(&document(&file, crate::MAX_BYTES)?).to_string())
+}
+
 fn snapshot() -> Result<Value> {
     let home = std::env::var_os("HOME").context("missing home")?;
     let home = Path::new(&home);
@@ -95,6 +106,7 @@ fn snapshot() -> Result<Value> {
     }
     Ok(json!({
       "machine":{"id":config["id"],"name":config["name"]},
+      "version":env!("CARGO_PKG_VERSION"), "update":update(home,owner).unwrap_or_else(|_|"unavailable".into()),
       "state":state,"machine_lock":machine_lock,"agents":agents,
     }))
 }
@@ -116,9 +128,11 @@ fn display(status: &Value, mut out: impl Write) -> Result<()> {
     }
     writeln!(
         out,
-        "Orbit · {} · {state} (machine lock {})",
+        "Orbit {} · {} · {state} (machine lock {}) · updates {}",
+        status["version"].as_str().unwrap_or_default(),
         status["machine"]["name"].as_str().unwrap_or_default(),
-        status["machine_lock"].as_str().unwrap_or_default()
+        status["machine_lock"].as_str().unwrap_or_default(),
+        status["update"].as_str().unwrap_or_default()
     )?;
     if let Some(agents) = status["agents"].as_array() {
         if agents.is_empty() {
