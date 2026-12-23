@@ -12,6 +12,7 @@ pub(crate) struct Binding {
     pub host: String,
     pub target: String,
     pub helper: PathBuf,
+    pub model: Option<String>,
     report: Value,
     pub routes: crate::routes::Routes,
 }
@@ -25,6 +26,33 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
 
 pub(crate) fn validate_config(config: &Value) -> Result<()> {
     bindings(config).map(drop)
+}
+
+pub(crate) fn dedicated(host: &str) -> bool {
+    matches!(host, "claude" | "grok" | "opencode")
+}
+
+pub(crate) fn cli(host: &str) -> bool {
+    matches!(host, "codex" | "muse") || dedicated(host)
+}
+
+pub(crate) fn target(host: &str, target: &str, automatic: bool) -> Result<()> {
+    if dedicated(host) {
+        ensure!(automatic && target == "-", "use - and --auto-sessions");
+        return Ok(());
+    }
+    ensure!(cli(host) || host == "desktop", "unsupported listener");
+    crate::validate(host, target)
+}
+
+pub(crate) fn valid_model(model: &str) -> bool {
+    model.len() <= 160
+        && model.contains('/')
+        && model.split('/').all(|s| {
+            s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        })
 }
 
 pub(crate) fn bindings(config: &Value) -> Result<Vec<Binding>> {
@@ -43,7 +71,7 @@ pub(crate) fn bindings(config: &Value) -> Result<Vec<Binding>> {
     for row in agents {
         let did = field(row, "did")?;
         let host = field(row, "host")?;
-        let target = field(row, "target")?;
+        let destination = field(row, "target")?;
         let helper = PathBuf::from(field(row, "helper")?);
         ensure!(
             did.starts_with("did:") && identities.insert(did),
@@ -53,11 +81,13 @@ pub(crate) fn bindings(config: &Value) -> Result<Vec<Binding>> {
             helper.is_absolute() && profiles.insert(helper.clone()),
             "use one absolute helper per agent"
         );
-        ensure!(
-            matches!(host, "codex" | "muse" | "desktop"),
-            "unsupported listener"
-        );
-        crate::validate(host, target)?;
+        target(host, destination, row["auto_sessions"] == true)?;
+        if host == "opencode" {
+            ensure!(
+                valid_model(field(row, "model")?),
+                "OpenCode requires --model provider/model"
+            );
+        }
         if host != "desktop" {
             ensure!(targets.insert(host), "one identity per CLI harness");
         }
@@ -69,8 +99,9 @@ pub(crate) fn bindings(config: &Value) -> Result<Vec<Binding>> {
         result.push(Binding {
             did: did.into(),
             host: host.into(),
-            target: target.into(),
+            target: destination.into(),
             helper,
+            model: row["model"].as_str().map(str::to_owned),
             report,
             routes: crate::routes::Routes::parse(host, row)?,
         });

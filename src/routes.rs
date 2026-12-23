@@ -98,7 +98,7 @@ impl Routes {
             None => false,
             Some(value) => {
                 ensure!(
-                    matches!(host, "codex" | "muse"),
+                    crate::machine::cli(host),
                     "only CLI bindings support automatic sessions"
                 );
                 value

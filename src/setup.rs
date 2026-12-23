@@ -100,6 +100,12 @@ fn machine(previous: Option<&str>, binding: Value) -> Result<Option<String>> {
                 "this agent already has a different listener; review machine.json"
             );
             known = true;
+            if let Some(model) = binding.get("model") {
+                ensure!(
+                    row.get("model") == Some(model),
+                    "this agent uses another model; review machine.json"
+                );
+            }
             if binding["auto_sessions"] == true && row["auto_sessions"] != true {
                 ensure!(
                     row.get("auto_sessions").is_none(),
@@ -305,16 +311,16 @@ pub fn policy(host: &str, execution: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run(host: &str, target: &str, helper: &Path, auto: bool) -> Result<()> {
+pub fn run(host: &str, target: &str, helper: &Path, auto: bool, model: Option<&str>) -> Result<()> {
     ensure!(
-        !auto || matches!(host, "codex" | "muse"),
+        !auto || crate::machine::cli(host),
         "automatic sessions require a CLI binding"
     );
+    crate::machine::target(host, target, auto)?;
     ensure!(
-        matches!(host, "codex" | "muse" | "desktop"),
-        "unsupported listener"
+        model.is_none_or(crate::machine::valid_model),
+        "OpenCode requires --model provider/model"
     );
-    crate::validate(host, target)?;
     ensure!(
         helper.is_absolute() && helper.is_file(),
         "use an absolute helper path"
@@ -345,6 +351,9 @@ pub fn run(host: &str, target: &str, helper: &Path, auto: bool) -> Result<()> {
     let mut binding = json!({"did":did, "host":host, "target":target, "helper":helper});
     if auto {
         binding["auto_sessions"] = json!(true);
+    }
+    if let Some(model) = model {
+        binding["model"] = json!(model);
     }
     let dir = base.join(".config/neutron-orbit");
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;

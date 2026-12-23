@@ -115,6 +115,49 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn dedicated_workers_require_consent_and_an_approved_opencode_model() {
+    let f = Fixture::new();
+    let helper = f.helper("alpha", "did:key:zAgent");
+    let setup = |options: &[&str]| {
+        Command::new(f.bin.join("neutron-orbit"))
+            .env_clear()
+            .env("HOME", &f.home)
+            .env("PATH", &f.bin)
+            .args(["setup", "opencode", "-"])
+            .arg(&helper)
+            .args(options)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let auto = "--auto-sessions";
+    assert!(!setup(&[]));
+    assert!(!setup(&[auto]));
+    for bad in [
+        "provider",
+        "a/",
+        "-a/b",
+        "a/../b",
+        "a//b",
+        "a/--flag",
+        "a/b\n",
+        "a/b cmd",
+        &"a/b".repeat(55),
+    ] {
+        assert!(!setup(&[auto, "--model", bad]));
+    }
+    let model = "router/vendor/Example-1.0:fast";
+    assert!(setup(&[auto, "--model", model]));
+    let config = f.config();
+    assert!(setup(&[auto]));
+    assert!(setup(&[auto, "--model", model]));
+    assert!(!setup(&[auto, "--model", "different/provider"]));
+    assert_eq!(f.config(), config);
+    assert_eq!(config["agents"][0]["model"], model);
+}
+
+#[test]
 fn owner_policy_requires_opt_in_and_survives_repeat_setup() {
     let f = Fixture::new();
     let helper = f.helper("alpha", "did:key:zAgent");

@@ -68,6 +68,7 @@ fn check_file(home: &Path, path: &Path, uid: u32, executable: bool) -> Result<St
 
 struct Profile {
     execution: crate::routes::Execution,
+    model: Option<String>,
     home: PathBuf,
     uid: u32,
     config: PathBuf,
@@ -80,7 +81,7 @@ struct Profile {
 impl Profile {
     fn open(home: PathBuf, host: &str, uid: u32) -> Result<Self> {
         ensure!(
-            home.is_absolute() && matches!(host, "codex" | "muse"),
+            home.is_absolute() && crate::machine::cli(host),
             "unsupported host"
         );
         let config = home.join(".config/neutron-orbit/machine.json");
@@ -99,6 +100,7 @@ impl Profile {
         let helper_stamp = check_file(&home, &agent.helper, uid, true)?;
         Ok(Self {
             execution: agent.routes.execution,
+            model: agent.model,
             home,
             uid,
             config,
@@ -607,6 +609,10 @@ pub(crate) struct Incoming {
 }
 
 impl Incoming {
+    pub(crate) fn model(&self) -> Option<&str> {
+        self.profile.model.as_deref()
+    }
+
     pub(crate) fn read(host: &str, did: &str, event: &Value) -> Result<(Self, Value)> {
         let profile = profile(host)?;
         ensure!(profile.did == did, "wrong local identity");

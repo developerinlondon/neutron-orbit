@@ -74,7 +74,7 @@ pub(super) fn wake(
         worker,
         session: id.to_owned(),
         incoming,
-        muse: None,
+        turn: super::Turn::Codex,
     })
 }
 

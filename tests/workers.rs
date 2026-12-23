@@ -35,12 +35,27 @@ impl Test {
                 .create(parent.parent().unwrap())
                 .unwrap();
         }
-        let agent = json!({"host":host,"did":"did:key:zAgent","helper":helper,"target":INBOX,"auto_sessions":true});
+        let target = if matches!(host, "muse" | "codex") {
+            INBOX
+        } else {
+            "-"
+        };
+        let mut agent = json!({"host":host,"did":"did:key:zAgent","helper":helper,"target":target,"auto_sessions":true});
+        if host == "opencode" {
+            agent["model"] = json!("provider/approved");
+        }
         let data = json!({"name":"Studio","id":Uuid::new_v4().to_string(),"agents":[agent]});
         file(&config, &data.to_string(), 0o600);
-        if host == "muse" {
-            fs::create_dir(dir.join(".config/muse")).unwrap();
-            file(&dir.join(".config/muse/auth.json"), "fixture", 0o600);
+        let source = match host {
+            "muse" => Some(".config/muse"),
+            "grok" => Some(".grok"),
+            "opencode" => Some(".local/share/opencode"),
+            _ => None,
+        };
+        if let Some(source) = source {
+            let folder = dir.join(source);
+            fs::create_dir_all(&folder).unwrap();
+            file(&folder.join("auth.json"), "fixture", 0o600);
         }
         let fake = format!(
             r#"#!/bin/sh
@@ -97,7 +112,7 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
             .unwrap()
     }
 
-    fn run(&self) {
+    fn wait_for_turns(&self) {
         let mut child = self.launch();
         let cursor = self.helper.with_file_name("orbit.json");
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -111,11 +126,15 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         let _ = child.kill();
         child.wait().unwrap();
         assert!(accepted, "worker never accepted the second message");
+    }
+
+    fn run(&self) {
+        self.wait_for_turns();
         let saved = fs::read_to_string(self.helper.with_file_name("orbit-sessions.json")).unwrap();
         let sessions: Value = serde_json::from_str(&saved).unwrap();
         assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
         let session = sessions["sessions"][0]["target"].as_str().unwrap();
-        assert!(Uuid::parse_str(session).is_ok());
+        assert!(Uuid::parse_str(session).is_ok() || session.starts_with("ses_"));
         assert_ne!(session, INBOX);
         assert!(!saved.contains("UNTRUSTED"));
         let frames = fs::read_to_string(self.dir.join("frames")).unwrap();
@@ -199,4 +218,80 @@ printf '%s\n' '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"run.
     let rows: Vec<_> = frames.lines().collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], rows[1]);
+}
+
+const NATIVE: &str = r#"#!/bin/sh
+root=${0%/*}
+[ -z "$EXAMPLE_SECRET" ] && [ -f /dev/stdin ] || exit 1
+case "$*" in *SYNTHETIC*|*--continue*|*--auto\ *|*--always-approve*) exit 2;; esac
+IFS= read -r instructions || exit 3
+IFS= read -r data || [ -n "$data" ] || exit 4
+case "$data" in *FIRST-SYNTHETIC*) first=1;; *SECOND-SYNTHETIC*) first=0;; *) exit 5;; esac
+case "$*" in
+    --print*--safe-mode*--restricted*--strict-mcp-config*'--tools  --permission-mode dontAsk'*stream-json*)
+        [ "$HOME" = "$root" ] || exit 6;;
+    --single*--no-memory*--no-subagents*--tools*read_file*--disallowed-tools*read_file,search_tool,use_tool,Agent*streaming-messages-json*)
+        [ "$HOME" -ef "$PWD" ] && [ "$GROK_AUTH_PATH" = "$root/.grok/auth.json" ] || exit 7;;
+    run*--pure*--format\ json*--agent\ orbit*--model\ provider/approved*)
+        [ "$HOME" -ef "$PWD" ] && [ "$OPENCODE_DB" = "$HOME/session.db" ] || exit 8
+        case "$OPENCODE_CONFIG_CONTENT" in *'"permission":{"*":"deny"}'*'"share":"disabled"'*) ;; *) exit 9;; esac
+        sid=ses_0123456789abcdefghijklmnop
+        case "$first:$*" in 1:*--title*) ;; 0:*--session\ "$sid") ;; *) exit 10;; esac
+        echo "$sid $PWD" >> "$root/frames"
+        printf '%s\n' '{"type":"step_start","sessionID":"'"$sid"'","part":{"type":"step-start","messageID":"m","sessionID":"'"$sid"'"}}' '{"type":"text","sessionID":"'"$sid"'","part":{"type":"text","messageID":"m","sessionID":"'"$sid"'","text":"{\"action\":\"reply\",\"body\":\"hello\"}"}}' '{"type":"step_finish","sessionID":"'"$sid"'","part":{"type":"step-finish","messageID":"m","sessionID":"'"$sid"'","reason":"stop"}}'
+        exit 0;;
+    *) exit 11;;
+esac
+while [ "$#" -gt 2 ]; do shift; done
+case "$first:$1" in 1:--session-id|0:--resume) ;; *) exit 12;; esac
+sid=$2
+echo "$sid $PWD" >> "$root/frames"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","tools":[],"mcp_servers":[],"permissionMode":"dontAsk"}' '{"type":"result","subtype":"success","session_id":"'"$sid"'","is_error":false,"result":"{\"action\":\"reply\",\"body\":\"hello\"}"}'
+"#;
+
+#[test]
+fn dedicated_harnesses_resume_their_own_tool_free_sessions() {
+    for host in ["claude", "grok", "opencode"] {
+        let f = Test::new(host, NATIVE);
+        f.run();
+        let frames = fs::read_to_string(f.dir.join("frames")).unwrap();
+        let rows: Vec<_> = frames.lines().collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], rows[1]);
+    }
+}
+
+#[test]
+fn read_only_policy_suppresses_reply_even_when_the_model_requests_one() {
+    let f = Test::new("claude", NATIVE);
+    let mut config: Value = serde_json::from_slice(&fs::read(&f.config).unwrap()).unwrap();
+    config["agents"][0]["execution"] = json!("read-only");
+    file(&f.config, &config.to_string(), 0o600);
+    f.wait_for_turns();
+    assert!(!f.dir.join("replies").exists());
+    assert!(f.dir.join("frames").is_file());
+}
+
+#[test]
+fn manual_policy_leaves_pending_delivery_unread_and_untouched() {
+    let f = Test::new("grok", NATIVE);
+    let mut config: Value = serde_json::from_slice(&fs::read(&f.config).unwrap()).unwrap();
+    config["agents"][0]["execution"] = json!("manual");
+    file(&f.config, &config.to_string(), 0o600);
+    let pending = f.helper.with_file_name("orbit-pending.json");
+    let queue = json!({"binding":["did:key:zAgent","grok","-"],"events":[
+        {"senderDid":"did:key:zSender","threadId":THREAD,"messageId":FIRST}
+    ]});
+    file(&pending, &queue.to_string(), 0o600);
+    let mut child = f.launch();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let _ = child.kill();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(fs::read_to_string(pending).unwrap(), queue.to_string());
+    assert!(!f.dir.join("waits").exists());
+    assert!(!f.dir.join("frames").exists());
+    assert!(!f.dir.join("replies").exists());
 }
