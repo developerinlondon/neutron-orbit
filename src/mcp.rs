@@ -135,6 +135,9 @@ impl Profile {
         }
         let result = self.invoke(name, args).context("tool unavailable")?;
         self.unchanged()?;
+        if name == "peg" && result["isError"] == true {
+            return Err(peg::Failure::from_response(&result).into());
+        }
         let valid = match name {
             "peg" => peg::valid_response(&result),
             "ask_core" => {
@@ -175,8 +178,9 @@ impl Profile {
         // Bound both directions, including a helper that stops draining stdin.
         let (sender, receiver) = mpsc::sync_channel(1);
         let deadline = Instant::now() + Duration::from_secs(95);
+        let peg = name == "peg";
         std::thread::spawn(move || {
-            let _ = sender.send(exchange(input, output, &payload));
+            let _ = sender.send(exchange(input, output, &payload, peg));
         });
         if let Ok(Some(value)) =
             receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -195,7 +199,7 @@ impl Profile {
     }
 }
 
-fn exchange(mut input: impl Write, output: impl Read, payload: &[u8]) -> Option<Value> {
+fn exchange(mut input: impl Write, output: impl Read, payload: &[u8], peg: bool) -> Option<Value> {
     input.write_all(payload).ok()?;
     input.write_all(b"\n").ok()?;
     drop(input);
@@ -208,7 +212,7 @@ fn exchange(mut input: impl Write, output: impl Read, payload: &[u8]) -> Option<
     (result.is_object()
         && result.get("error").is_none()
         && result.get("code").is_none()
-        && result["isError"] != true)
+        && (peg || result["isError"] != true))
         .then_some(result)
 }
 
@@ -338,6 +342,9 @@ fn valid_args(name: &str, args: &Value, message: Option<&str>) -> bool {
         return false;
     };
     if matches!(name, "read" | "reply" | "ack") && !args["id"].as_str().is_some_and(ulid) {
+        return false;
+    }
+    if name == "peg" && !peg::valid_id(args) {
         return false;
     }
     if name == "send" && args["to"].as_str().is_none_or(|s| s.trim().is_empty()) {
@@ -536,6 +543,7 @@ impl Bridge {
                     Err(_) if name == "ask_core" => {
                         json!({"content":[{"type":"text","text":"Core guidance is unavailable. Check this agent’s connection or try later."}],"isError":true})
                     }
+                    Err(error) if name == "peg" => peg::failure_result(&error),
                     Err(_) => {
                         json!({"content":[{"type":"text","text":"Tool unavailable. Check the approved Orbit connection and confirm delivery before retrying."}],"isError":true})
                     }
