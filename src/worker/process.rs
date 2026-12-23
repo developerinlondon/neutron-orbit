@@ -11,6 +11,10 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    pub fn take_input(&mut self) -> Result<std::process::ChildStdin> {
+        self.child.stdin.take().context("missing worker input")
+    }
+
     pub fn spawn(command: &mut Command) -> Result<Self> {
         let mut child = command
             .stdout(Stdio::piped())

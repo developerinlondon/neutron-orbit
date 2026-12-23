@@ -94,9 +94,15 @@ fn machine(previous: Option<&str>, binding: Value) -> Result<Option<String>> {
     for row in agents.iter_mut() {
         if row["did"] == binding["did"] {
             ensure!(
-                ["host", "target", "helper"]
-                    .iter()
-                    .all(|key| row[*key] == binding[*key]),
+                [
+                    "host",
+                    "target",
+                    "helper",
+                    "openbot_grant",
+                    "accept_native_tools"
+                ]
+                .iter()
+                .all(|key| row[*key] == binding[*key]),
                 "this agent already has a different listener; review machine.json"
             );
             known = true;
@@ -289,7 +295,11 @@ fn short_name(binary: &Path) {
     }
 }
 
-pub fn policy(host: &str, execution: &str) -> Result<()> {
+pub fn policy(host: &str, target: Option<&str>, execution: &str) -> Result<()> {
+    ensure!(
+        target.is_some() == (host == "openbot"),
+        "OpenBot requires an exact local agent ID"
+    );
     let home = std::env::var("HOME")?;
     let base = Path::new(&home);
     ensure!(base.is_absolute(), "invalid home");
@@ -309,7 +319,11 @@ pub fn policy(host: &str, execution: &str) -> Result<()> {
         .as_array_mut()
         .context("missing agents")?
         .iter_mut()
-        .find(|a| a["host"] == host && a["auto_sessions"] == true)
+        .find(|a| {
+            a["host"] == host
+                && a["auto_sessions"] == true
+                && target.is_none_or(|t| a["target"] == t)
+        })
         .context("use setup --auto-sessions to approve this harness first")?;
     if row["execution"] != execution {
         row["execution"] = json!(execution);
@@ -328,10 +342,11 @@ pub fn run(
     auto: bool,
     model: Option<&str>,
     execution: Option<&str>,
+    grant: Option<&str>,
 ) -> Result<()> {
     ensure!(
-        !auto || crate::machine::cli(host),
-        "automatic sessions require a CLI binding"
+        !auto || crate::machine::cli(host) || host == "openbot",
+        "unsupported automatic listener"
     );
     crate::machine::target(host, target, auto)?;
     ensure!(
@@ -358,6 +373,10 @@ pub fn run(
         binary.is_file() && binary.metadata()?.permissions().mode() & 0o111 != 0,
         "install neutron-orbit at ~/.local/bin/neutron-orbit first"
     );
+    if host == "openbot" {
+        crate::mcp::check_helper(base, helper)
+            .context("use a private executable helper under HOME")?;
+    }
     let me = crate::watch::call(helper, "whoami", json!({}))?;
     let did = me["did"].as_str().context("missing agent DID")?;
     ensure!(
@@ -375,6 +394,14 @@ pub fn run(
     if let Some(mode) = execution {
         binding["execution"] = json!(mode);
         crate::routes::Routes::parse(host, &binding)?;
+    }
+    if let Some(grant) = grant {
+        eprintln!(
+            "OpenBot tasks retain this agent's native permissions, including possible file, command and network access."
+        );
+        crate::worker::openbot::verify(target, grant)?;
+        binding["openbot_grant"] = json!(grant);
+        binding["accept_native_tools"] = json!(true);
     }
     let dir = base.join(".config/neutron-orbit");
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;

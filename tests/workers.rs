@@ -6,6 +6,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+#[path = "workers/openbot.rs"]
+mod openbot;
+
 const INBOX: &str = "39d74411-b5ca-418f-beed-7b340cb774e5";
 const SESSION: &str = "0198f0ab-9999-7000-8000-0000000000df";
 const THREAD: &str = "01KDAT08FJN86F52M1H0HDHNW1";

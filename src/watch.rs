@@ -144,7 +144,7 @@ pub fn run(
             }
             return Ok(());
         }
-        workers.schedule(dir, did, host);
+        workers.schedule(dir, did, host, target);
         let start = Instant::now();
         let mut args = json!({"recipient":did, "after":after});
         if let Some((report, runtime)) = orbit {

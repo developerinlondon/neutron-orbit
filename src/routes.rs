@@ -98,8 +98,8 @@ impl Routes {
             None => false,
             Some(value) => {
                 ensure!(
-                    crate::machine::cli(host),
-                    "only CLI bindings support automatic sessions"
+                    crate::machine::cli(host) || host == "openbot",
+                    "unsupported automatic listener"
                 );
                 value
                     .as_bool()
