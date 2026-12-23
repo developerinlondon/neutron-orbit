@@ -88,6 +88,7 @@ fn snapshot() -> Result<Value> {
             notice(&profile.join("orbit.json"), owner, &agent).unwrap_or(("unavailable", None));
         agents.push(json!({
             "did":agent.did,"host":agent.host,"route_count":agent.routes.count(),
+            "auto_sessions":agent.routes.automatic,
             "listener_lock":lock(&profile.join("orbit.lock"),owner),
             "notification":notification,"last_notification_age_seconds":age,
         }));
@@ -133,10 +134,15 @@ fn display(status: &Value, mut out: impl Write) -> Result<()> {
             };
             writeln!(
                 out,
-                "  {} · {} · {} routes · listener lock {} · last accepted notice {last}",
+                "  {} · {} · {} routes · {} · listener lock {} · last accepted notice {last}",
                 row["host"].as_str().unwrap_or_default(),
                 row["did"].as_str().unwrap_or_default(),
                 row["route_count"],
+                if row["auto_sessions"] == true {
+                    "automatic sessions"
+                } else {
+                    "pinned inbox"
+                },
                 row["listener_lock"].as_str().unwrap_or_default()
             )?;
         }

@@ -87,11 +87,26 @@ pub fn run(
         Err(e) => return Err(e.into()),
     };
     let mut failures = 0;
+    let mut committed = after.clone();
+    let mut workers = crate::worker::Workers::default();
     loop {
+        if workers.checkpoint(&mut after, &committed) {
+            let saved = json!({"binding":binding, "recipient":did, "messageId":after});
+            let temp = dir.join(format!("orbit.{}.tmp", uuid::Uuid::new_v4()));
+            File::options()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temp)?
+                .write_all(saved.to_string().as_bytes())?;
+            fs::rename(temp, &cursor)?;
+            committed.clone_from(&after);
+        }
         let start = Instant::now();
         let mut args = json!({"recipient":did, "after":after});
         if let Some(report) = orbit {
             args["orbit"] = report.clone();
+            workers.report(host, routes.automatic, &mut args["orbit"]);
         }
         if routes.ordered() {
             args["ordered"] = json!(true);
@@ -119,22 +134,23 @@ pub fn run(
             } else {
                 NOTICE.to_owned()
             };
-            notify(host, session.unwrap_or(target), &reminder, routes.resume).context(
-                if session.is_some() {
-                    "approved conversation session unavailable; cursor unchanged, no fallback"
-                } else {
-                    "inbox unavailable; cursor unchanged"
-                },
-            )?;
-            let saved = json!({"binding":binding, "recipient":did, "messageId":id});
-            let temp = dir.join(format!("orbit.{}.tmp", uuid::Uuid::new_v4()));
-            File::options()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temp)?
-                .write_all(saved.to_string().as_bytes())?;
-            fs::rename(temp, &cursor)?;
+            if routes.automatic && session.is_none() {
+                if !workers.deliver(dir, did, host, &response) {
+                    continue;
+                }
+            } else {
+                if workers.busy() {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                notify(host, session.unwrap_or(target), &reminder, routes.resume).context(
+                    if session.is_some() {
+                        "approved conversation session unavailable; cursor unchanged, no fallback"
+                    } else {
+                        "inbox unavailable; cursor unchanged"
+                    },
+                )?;
+            }
             after = Some(id.to_owned());
         } else if start.elapsed() < Duration::from_secs(1) {
             std::thread::sleep(Duration::from_secs(1));
