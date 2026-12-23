@@ -229,6 +229,24 @@ fn compatible(existing: &str, expected: &str, mac: bool) -> bool {
         .eq([EXEC])
 }
 
+fn short_name(binary: &Path) {
+    let alias = binary.with_file_name("orbit");
+    let target = Path::new("neutron-orbit");
+    if fs::read_link(&alias).is_ok_and(|path| path == target || path == binary) {
+        return;
+    }
+    let conflict = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
+            dir.join("orbit")
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+    });
+    if conflict || std::os::unix::fs::symlink(target, alias).is_err() {
+        eprintln!("Short name unavailable. Use neutron-orbit instead.");
+    }
+}
+
 pub fn run(host: &str, target: &str, helper: &Path) -> Result<()> {
     ensure!(
         matches!(host, "codex" | "muse" | "desktop"),
@@ -319,6 +337,7 @@ pub fn run(host: &str, target: &str, helper: &Path) -> Result<()> {
     } else if !managed {
         systemd(existing.is_none(), update.is_some())?;
     }
+    short_name(&binary);
     println!("Orbit configured for {did} on {host}.");
     Ok(())
 }

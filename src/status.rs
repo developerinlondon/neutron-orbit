@@ -1,0 +1,159 @@
+use crate::machine::{Binding, bindings};
+use crate::routes::{ulid, valid_did};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::fs::{self, File, TryLockError};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+fn private(path: &Path, owner: u32) -> Result<Option<File>> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        meta.is_file() && meta.uid() == owner && meta.mode() & 0o077 == 0,
+        "unsafe status file"
+    );
+    let file = File::open(path)?;
+    let actual = file.metadata()?;
+    ensure!(
+        actual.dev() == meta.dev() && actual.ino() == meta.ino(),
+        "file changed"
+    );
+    Ok(Some(file))
+}
+
+// Probe the existing supervisor lock and drop the descriptor immediately.
+// Neither the existence nor the modification time of the lock proves liveness.
+fn lock(path: &Path, owner: u32) -> &'static str {
+    let file = match private(path, owner) {
+        Ok(Some(file)) => file,
+        Ok(None) => return "missing",
+        Err(_) => return "unavailable",
+    };
+    match file.try_lock_shared() {
+        Ok(()) => "free",
+        Err(TryLockError::WouldBlock) => "held",
+        Err(TryLockError::Error(_)) => "unavailable",
+    }
+}
+
+fn document(file: &File, limit: u64) -> Result<Value> {
+    ensure!(file.metadata()?.len() <= limit, "oversized status file");
+    Ok(serde_json::from_reader(file.take(limit))?)
+}
+
+fn notice(path: &Path, owner: u32, agent: &Binding) -> Result<(&'static str, Option<u64>)> {
+    let Some(file) = private(path, owner)? else {
+        return Ok(("none", None));
+    };
+    let cursor = document(&file, crate::MAX_BYTES)?;
+    ensure!(
+        cursor["messageId"].as_str().is_some_and(ulid),
+        "invalid cursor"
+    );
+    if cursor["recipient"] != agent.did
+        || cursor["binding"] != json!([agent.did, agent.host, agent.target])
+    {
+        return Ok(("stale", None));
+    }
+    let age = file.metadata()?.modified()?.elapsed()?.as_secs();
+    Ok(("recorded", Some(age)))
+}
+
+fn snapshot() -> Result<Value> {
+    let home = std::env::var_os("HOME").context("missing home")?;
+    let home = Path::new(&home);
+    ensure!(home.is_absolute(), "invalid home");
+    let owner = fs::metadata(home)?.uid();
+    let dir = home.join(".config/neutron-orbit");
+    let Some(file) = private(&dir.join("machine.json"), owner)? else {
+        return Ok(json!({"state":"unconfigured","agents":[]}));
+    };
+    let config = document(&file, 1024 * 1024)?;
+    let machine_lock = lock(&dir.join("machine.lock"), owner);
+    let state = match machine_lock {
+        "held" => "running",
+        "free" | "missing" => "offline",
+        _ => "unavailable",
+    };
+    let mut agents = Vec::new();
+    for agent in bindings(&config)? {
+        ensure!(valid_did(&agent.did), "invalid identity");
+        let profile = agent.helper.parent().context("missing profile")?;
+        let (notification, age) =
+            notice(&profile.join("orbit.json"), owner, &agent).unwrap_or(("unavailable", None));
+        agents.push(json!({
+            "did":agent.did,"host":agent.host,"route_count":agent.routes.count(),
+            "listener_lock":lock(&profile.join("orbit.lock"),owner),
+            "notification":notification,"last_notification_age_seconds":age,
+        }));
+    }
+    Ok(json!({
+      "machine":{"id":config["id"],"name":config["name"]},
+      "state":state,"machine_lock":machine_lock,"agents":agents,
+    }))
+}
+
+fn display(status: &Value, mut out: impl Write) -> Result<()> {
+    let state = status["state"].as_str().unwrap_or("unavailable");
+    if status["machine"].is_null() {
+        match state {
+            "unconfigured" => writeln!(
+                out,
+                "Orbit is not configured. Run orbit setup after approving an agent."
+            )?,
+            _ => writeln!(
+                out,
+                "Orbit status unavailable. Check your private machine configuration."
+            )?,
+        }
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "Orbit · {} · {state} (machine lock {})",
+        status["machine"]["name"].as_str().unwrap_or_default(),
+        status["machine_lock"].as_str().unwrap_or_default()
+    )?;
+    if let Some(agents) = status["agents"].as_array() {
+        if agents.is_empty() {
+            writeln!(out, "No agents configured.")?;
+        }
+        for row in agents {
+            let last = match row["last_notification_age_seconds"].as_u64() {
+                Some(age) => format!("{age}s ago"),
+                None => row["notification"]
+                    .as_str()
+                    .unwrap_or("unavailable")
+                    .to_owned(),
+            };
+            writeln!(
+                out,
+                "  {} · {} · {} routes · listener lock {} · last accepted notice {last}",
+                row["host"].as_str().unwrap_or_default(),
+                row["did"].as_str().unwrap_or_default(),
+                row["route_count"],
+                row["listener_lock"].as_str().unwrap_or_default()
+            )?;
+        }
+    }
+    writeln!(
+        out,
+        "Local status only. A held lock does not confirm a connection to Core."
+    )?;
+    Ok(())
+}
+
+pub fn run(as_json: bool) -> Result<()> {
+    let status = snapshot().unwrap_or_else(|_| json!({"state":"unavailable","agents":[]}));
+    let mut out = io::stdout().lock();
+    if as_json {
+        writeln!(out, "{status}")?;
+        return Ok(());
+    }
+    display(&status, out)
+}

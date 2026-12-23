@@ -16,7 +16,7 @@ pub(crate) fn ulid(id: &str) -> bool {
             .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b))
 }
 
-fn valid_did(value: &str) -> bool {
+pub(crate) fn valid_did(value: &str) -> bool {
     let Some((method, id)) = value.strip_prefix("did:").and_then(|s| s.split_once(':')) else {
         return false;
     };
@@ -93,6 +93,10 @@ impl Routes {
 
     pub fn ordered(&self) -> bool {
         !self.sessions.is_empty()
+    }
+
+    pub fn count(&self) -> usize {
+        self.sessions.values().map(HashMap::len).sum()
     }
 
     /// Only a complete, validated conversation may fall through to the inbox.
