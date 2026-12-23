@@ -45,6 +45,23 @@ impl Test {
         let fake = format!(
             r#"#!/bin/sh
 if [ "$2" = whoami ]; then echo '{{"did":"did:key:zAgent"}}'; exit; fi
+if [ "$2" = read ]; then
+    IFS= read -r args
+    case "$args" in
+      *{FIRST}*) id={FIRST}; auto=false; body=FIRST-SYNTHETIC;;
+      *{SECOND}*) id={SECOND}; auto=true; body=SECOND-SYNTHETIC;;
+      *) exit 10;;
+    esac
+    [ -s "$HOME/profile/orbit-pending.json" ] || exit 11
+    echo '{{"message":{{"id":"'"$id"'","recipient":{{"did":"did:key:zAgent"}},"sender":{{"did":"did:key:zSender","verified":true}},"automatic_reply":'"$auto"',"thread_id":"{THREAD}","body":{{"trust":"untrusted_data","content":"'"$body"'"}}}}}}'
+    exit
+fi
+if [ "$2" = reply ]; then
+    IFS= read -r args
+    echo "$args" >> "$HOME/replies"
+    echo '{{"id":"{SECOND}"}}'
+    exit
+fi
 echo "$3" >> "$HOME/waits"
 case "$3" in
   *{SECOND}*) echo '{{"recipient":"did:key:zAgent","messageId":null,"threadId":null,"senderDid":null}}';exit;;
@@ -67,6 +84,7 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         Command::new(env!("CARGO_BIN_EXE_neutron-orbit"))
             .env_clear()
             .env("HOME", &self.dir)
+            .env("EXAMPLE_SECRET", "must never reach a Muse worker")
             .env("PATH", &self.dir)
             .arg("serve")
             .arg(&self.config)
@@ -92,17 +110,22 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         let saved = fs::read_to_string(self.helper.with_file_name("orbit-sessions.json")).unwrap();
         let sessions: Value = serde_json::from_str(&saved).unwrap();
         assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
-        assert_eq!(sessions["sessions"][0]["target"], SESSION);
+        let session = sessions["sessions"][0]["target"].as_str().unwrap();
+        assert!(Uuid::parse_str(session).is_ok());
+        assert_ne!(session, INBOX);
         assert!(!saved.contains("UNTRUSTED"));
         let frames = fs::read_to_string(self.dir.join("frames")).unwrap();
-        assert!(
-            frames.contains("NEUTRON_ORBIT_RESTRICTED") && frames.contains("NEUTRON_ORBIT_DID")
-        );
-        assert!(frames.contains(SESSION) && frames.contains(FIRST) && frames.contains(SECOND));
+        if sessions["host"] == "codex" {
+            assert!(
+                frames.contains("NEUTRON_ORBIT_RESTRICTED") && frames.contains("NEUTRON_ORBIT_DID")
+            );
+            assert!(frames.contains(FIRST) && frames.contains(SECOND));
+        }
+        assert!(frames.contains(session));
         assert!(!frames.contains(INBOX) && !frames.contains("UNTRUSTED"));
         let waits = fs::read_to_string(self.dir.join("waits")).unwrap();
         assert!(waits.contains("\"ordered\":true"));
-        assert!(!waits.contains(SESSION) && !waits.contains(INBOX) && !waits.contains(THREAD));
+        assert!(!waits.contains(session) && !waits.contains(INBOX) && !waits.contains(THREAD));
     }
 }
 
@@ -136,32 +159,27 @@ printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-000
 }
 
 #[test]
-fn muse_waits_for_the_host_then_resumes_without_history() {
+fn muse_resumes_only_its_tool_free_worker_and_suppresses_reply_loops() {
     let script = r#"#!/bin/sh
-case "$*" in *--disable-shell*--disable-write*) ;; *) exit 2;; esac
+case "$*" in
+    exec*--disable-shell*--disable-write*--disable-web-tools*--no-foreign-personal-context*--approval-mode\ untrusted*--preset\ empty*--sandbox-network\ restricted*run.toolset=\[\]*--prompt-file\ /dev/stdin) ;;
+    *) exit 2;;
+esac
 [ "$MUSE_AUTH_PATH" = "$HOME/.config/muse/auth.json" ] || exit 3
 [ -L "$XDG_CONFIG_HOME/muse/auth.json" ] || exit 4
 [ "$XDG_CONFIG_HOME/muse/auth.json" -ef "$MUSE_AUTH_PATH" ] || exit 5
 [ ! -e "$XDG_CONFIG_HOME/muse/settings.json" ] || exit 6
-[ "$XDG_CONFIG_HOME" != "$PWD" ] || exit 7
-while IFS= read -r frame; do
-    printf '%s\n' "$frame" >> "$HOME/frames"
-    case "$frame" in
-      *'"method":"initialize"'*)
-        case "$frame" in
-          *'"requestedCapabilities":["sessionMcp"]'*) ;;
-          *) exit 8;;
-        esac
-        echo '{"id":1,"result":{"sessionDurability":"durable","grantedCapabilities":["sessionMcp"]}}';;
-      *'"method":"session/'*) echo '{"id":2,"result":{"session":{"status":"idle","approvalMode":{"mode":"promptUnmatched"},"sessionId":"0198f0ab-9999-7000-8000-0000000000df"}}}';;
-      *'"method":"turn/start"'*)
-        turn=${frame#*\"commandId\":\"}
-        turn=${turn%%\"*}
-        echo '{"id":3,"result":{"commandId":"'"$turn"'","status":"accepted","turnId":"'"$turn"'","disposition":"started"}}'
-        echo '{"method":"turn/completed","params":{"sessionId":"0198f0ab-9999-7000-8000-0000000000df","turnId":"'"$turn"'","terminal":"completed"}}'
-        exit;;
-    esac
-done
+[ "$XDG_CONFIG_HOME" != "$PWD" ] && [ -z "$EXAMPLE_SECRET" ] || exit 7
+case "$*" in *--yolo*|*--trust-workspace*|*--disable-approval*|*SYNTHETIC*) exit 8;; esac
+IFS= read -r instructions || exit 9
+IFS= read -r data || [ -n "$data" ] || exit 10
+case "$data" in *FIRST-SYNTHETIC*|*SECOND-SYNTHETIC*) ;; *) exit 11;; esac
+while [ "$1" != "--session-id" ]; do shift; done
+sid=$2
+echo "$sid $XDG_DATA_HOME" >> "$HOME/frames"
+turn=0198f0ab-9999-7000-8000-0000000000df
+echo '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"runtime.command.accepted","durability":"durable","payload":{"command_id":"'"$turn"'","command_kind":"turn.submit"}}'
+printf '%s\n' '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"run.terminal.completed","durability":"durable","payload":{"command_id":"'"$turn"'","kind":"run_terminal","run_stream":{"id":"'"$turn"'"},"terminal":"completed","text":"{\"action\":\"reply\",\"body\":\"hello\"}"}}'
 "#;
     let fixture = Test::new("muse", script);
     fixture.run();
@@ -170,5 +188,13 @@ done
         "fixture"
     );
     let frames = fs::read_to_string(fixture.dir.join("frames")).unwrap();
-    assert!(frames.contains("session/resume") && frames.contains("\"excludeItems\":true"));
+    let rows: Vec<_> = frames.lines().collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1]);
+    let replies = fs::read_to_string(fixture.dir.join("replies")).unwrap();
+    let reply: Value = serde_json::from_str(&replies).unwrap();
+    assert_eq!(reply["body"], "hello");
+    assert_eq!(reply["id"], FIRST);
+    assert_eq!(reply["idempotency_key"], format!("orbit-auto-{FIRST}"));
+    assert!(reply.get("to").is_none());
 }

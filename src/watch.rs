@@ -124,13 +124,17 @@ pub fn run(
     let mut failures = 0;
     let mut legacy_until = Instant::now();
     let mut committed = after.clone();
-    let mut workers = crate::worker::Workers::default();
+    let mut workers = crate::worker::Workers::restore(dir, &binding, routes, &mut after)
+        .context("check pending deliveries and current agent binding")?;
     loop {
-        if workers.checkpoint(&mut after, &committed) {
+        if workers.checkpoint() && after != committed {
             let saved = json!({"binding":binding, "recipient":did, "messageId":after});
             save_cursor(&cursor, saved)?;
             committed.clone_from(&after);
         }
+        workers
+            .persist(dir, &binding)
+            .context("could not save pending deliveries")?;
         if orbit
             .is_some_and(|(_, runtime)| runtime.stopping.load(std::sync::atomic::Ordering::Relaxed))
         {
@@ -140,6 +144,7 @@ pub fn run(
             }
             return Ok(());
         }
+        workers.schedule(dir, did, host);
         let start = Instant::now();
         let mut args = json!({"recipient":did, "after":after});
         if let Some((report, runtime)) = orbit {
@@ -180,7 +185,8 @@ pub fn run(
                 NOTICE.to_owned()
             };
             if routes.automatic && session.is_none() {
-                if !workers.deliver(dir, did, host, &response) {
+                if !workers.enqueue(&response)? {
+                    std::thread::sleep(Duration::from_secs(2));
                     continue;
                 }
             } else {
