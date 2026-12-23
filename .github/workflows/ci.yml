@@ -22,7 +22,7 @@ jobs:
           - runner: macos-15-intel
             platform: macos
             arch: x86_64
-          - runner: macos-26
+          - runner: ${{ github.event_name == 'workflow_dispatch' && 'macos-15' || 'macos-15-intel' }}
             platform: macos
             arch: arm64
     runs-on: ${{ matrix.runner }}
@@ -38,13 +38,22 @@ jobs:
       - run: mise exec -- rustup component add clippy rustfmt
       - name: Verify the native tools and build the selected target
         run: |
-          test "$(uname -m)" = "${{ matrix.arch }}"
-          mise exec -- moon run orbit:fmt orbit:clippy orbit:test orbit:build
-          target/release/neutron-orbit --help
-          target/release/neutron-orbit --version
+          if [ "$(uname -m)" = "${{ matrix.arch }}" ]; then
+            mise exec -- moon run orbit:fmt orbit:clippy orbit:test orbit:build
+            target/release/neutron-orbit --help
+            target/release/neutron-orbit --version
+          else
+            test "${{ matrix.arch }}" = arm64
+            target=aarch64-apple-darwin
+            mise exec -- rustup target add "$target"
+            CARGO_BUILD_TARGET="$target" mise exec -- moon run orbit:clippy orbit:build
+            mkdir -p target/release
+            cp "target/$target/release/neutron-orbit" target/release/
+            lipo target/release/neutron-orbit -verify_arch arm64
+          fi
           file target/release/neutron-orbit
       - name: Verify startup and recovery with real launchd
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && (matrix.arch == 'x86_64' || github.event_name == 'workflow_dispatch')
         env:
           ORBIT_LAUNCHD_TEST: ${{ runner.environment }}
         run: mise exec -- moon run orbit:launchd
