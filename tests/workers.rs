@@ -117,6 +117,12 @@ fn codex_starts_a_private_worker_and_resumes_only_that_worker() {
     let script = r#"#!/bin/sh
 args=$*
 printf '%s\n' "$args" >> "$HOME/frames"
+IFS= read -r prompt || test -n "$prompt" || exit 3
+case "$prompt" in
+    *UNTRUSTED*) exit 4;;
+    "Read NeutronID message "*) printf '%s\n' "$prompt" >> "$HOME/frames";;
+    *) exit 5;;
+esac
 case "$args" in
     *--ignore-user-config*--sandbox*read-only*--disable*shell_tool*) ;;
     *) exit 2;;

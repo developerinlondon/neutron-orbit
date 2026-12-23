@@ -78,6 +78,30 @@ fn wait(helper: &Path, mut args: Value, legacy_until: &mut Instant) -> Result<Va
     response
 }
 
+fn load_cursor(path: &Path, binding: &Value, did: &str) -> Result<Option<String>> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let saved: Value = serde_json::from_slice(&data)?;
+    if &saved["binding"] != binding {
+        return Ok(None);
+    }
+    Ok(next_id(&saved, did, None)?.map(str::to_owned))
+}
+
+fn save_cursor(cursor: &Path, saved: Value) -> Result<()> {
+    let temp = cursor.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?
+        .write_all(saved.to_string().as_bytes())?;
+    Ok(fs::rename(temp, cursor)?)
+}
+
 pub fn run(
     did: &str,
     host: &str,
@@ -96,18 +120,7 @@ pub fn run(
     ensure!(me["did"] == did, "agent does not match local binding");
     let binding = json!([did, host, target]);
     let cursor = dir.join("orbit.json");
-    let mut after = match fs::read(&cursor) {
-        Ok(data) => {
-            let saved: Value = serde_json::from_slice(&data)?;
-            if saved["binding"] == binding {
-                next_id(&saved, did, None)?.map(str::to_owned)
-            } else {
-                None
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
+    let mut after = load_cursor(&cursor, &binding, did)?;
     let mut failures = 0;
     let mut legacy_until = Instant::now();
     let mut committed = after.clone();
@@ -115,14 +128,7 @@ pub fn run(
     loop {
         if workers.checkpoint(&mut after, &committed) {
             let saved = json!({"binding":binding, "recipient":did, "messageId":after});
-            let temp = dir.join(format!("orbit.{}.tmp", uuid::Uuid::new_v4()));
-            File::options()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temp)?
-                .write_all(saved.to_string().as_bytes())?;
-            fs::rename(temp, &cursor)?;
+            save_cursor(&cursor, saved)?;
             committed.clone_from(&after);
         }
         if orbit
