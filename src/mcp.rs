@@ -1,12 +1,16 @@
 //! Stdio bridge to the already approved local profile. No listener or OAuth flow.
+mod peg;
+mod private;
+
 use crate::machine::bindings;
 use crate::routes::{ulid, valid_did};
 use anyhow::{Context, Result, ensure};
+use private::{Stamp, check_file, stamp};
+pub(crate) use private::{check_helper, read_private};
 use serde_json::{Value, json};
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
-use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -17,6 +21,7 @@ const MAX_RESPONSE: u64 = 4 << 20;
 const NORMAL: &[&str] = &[
     "whoami",
     "ask_core",
+    "peg",
     "directory",
     "inbox",
     "read",
@@ -26,48 +31,9 @@ const NORMAL: &[&str] = &[
 ];
 const SCOPED: &[&str] = &["whoami", "read", "reply", "ack"];
 
-#[derive(Eq, PartialEq)]
-struct Stamp(u64, u64, i64, i64, u64);
-
-fn stamp(meta: &Metadata) -> Stamp {
-    Stamp(
-        meta.dev(),
-        meta.ino(),
-        meta.ctime(),
-        meta.ctime_nsec(),
-        meta.len(),
-    )
-}
-
-fn check_file(home: &Path, path: &Path, uid: u32, executable: bool) -> Result<Stamp> {
-    let relative = path.strip_prefix(home)?;
-    let parent = path.parent().context("missing profile")?;
-    let mut dir = home.to_path_buf();
-    for component in relative.components() {
-        ensure!(matches!(component, Component::Normal(_)), "unsafe path");
-        let meta = dir.symlink_metadata()?;
-        let forbidden = if dir == parent { 0o077 } else { 0o022 };
-        ensure!(
-            meta.is_dir() && meta.uid() == uid && meta.mode() & forbidden == 0,
-            "unsafe directory"
-        );
-        dir.push(component);
-    }
-    let file = path.symlink_metadata()?;
-    ensure!(
-        file.is_file() && file.nlink() == 1 && file.uid() == uid,
-        "unsafe file"
-    );
-    if executable {
-        ensure!(file.mode() & 0o6122 == 0o100, "unsafe helper");
-    } else {
-        ensure!(file.mode() & 0o077 == 0, "unsafe machine configuration");
-    }
-    Ok(stamp(&file))
-}
-
-struct Profile {
+pub(crate) struct Profile {
     execution: crate::routes::Execution,
+    openbot: Option<crate::worker::openbot::Approval>,
     model: Option<String>,
     home: PathBuf,
     uid: u32,
@@ -79,9 +45,14 @@ struct Profile {
 }
 
 impl Profile {
-    fn open(home: PathBuf, host: &str, uid: u32) -> Result<Self> {
+    fn open(home: PathBuf, host: &str, target: Option<&str>, uid: u32) -> Result<Self> {
         ensure!(
-            home.is_absolute() && crate::machine::cli(host),
+            home.is_absolute()
+                && if host == "openbot" {
+                    target.is_some()
+                } else {
+                    target.is_none() && crate::machine::cli(host)
+                },
             "unsupported host"
         );
         let config = home.join(".config/neutron-orbit/machine.json");
@@ -94,11 +65,21 @@ impl Profile {
         let data = serde_json::from_reader(file.take(MAX_REQUEST))?;
         let agent = bindings(&data)?
             .into_iter()
-            .find(|row| row.host == host)
+            .find(|row| row.host == host && target.is_none_or(|t| row.target == t))
             .context("missing host")?;
         ensure!(valid_did(&agent.did), "invalid identity");
         let helper_stamp = check_file(&home, &agent.helper, uid, true)?;
+        let openbot = if host == "openbot" {
+            Some(crate::worker::openbot::Approval::open(
+                &home,
+                agent.target,
+                agent.openbot_grant.context("missing OpenBot grant")?,
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
+            openbot,
             execution: agent.routes.execution,
             model: agent.model,
             home,
@@ -112,6 +93,9 @@ impl Profile {
     }
 
     fn unchanged(&self) -> Result<()> {
+        if let Some(approval) = &self.openbot {
+            approval.unchanged(&self.home)?;
+        }
         ensure!(
             check_file(&self.home, &self.config, self.uid, false)? == self.machine_stamp
                 && check_file(&self.home, &self.helper, self.uid, true)? == self.helper_stamp,
@@ -152,6 +136,7 @@ impl Profile {
         let result = self.invoke(name, args).context("tool unavailable")?;
         self.unchanged()?;
         let valid = match name {
+            "peg" => peg::valid_response(&result),
             "ask_core" => {
                 result.as_object().is_some_and(|fields| fields.len() == 1)
                     && result["text"]
@@ -247,6 +232,9 @@ fn scope(
 }
 
 fn definition(name: &str, message: Option<&str>) -> Value {
+    if name == "peg" {
+        return peg::definition();
+    }
     let description = match name {
         "whoami" => {
             "Get your verified name and NeutronID for this harness, including in a new chat."
@@ -367,9 +355,16 @@ fn valid_args(name: &str, args: &Value, message: Option<&str>) -> bool {
         return false;
     }
     let schema = definition(name, message);
-    input
-        .iter()
-        .all(|(key, value)| valid_field(&schema["inputSchema"]["properties"][key], value))
+    schema["inputSchema"]["required"]
+        .as_array()
+        .is_some_and(|fields| {
+            fields
+                .iter()
+                .all(|field| field.as_str().is_some_and(|key| input.contains_key(key)))
+        })
+        && input
+            .iter()
+            .all(|(key, value)| valid_field(&schema["inputSchema"]["properties"][key], value))
 }
 
 #[derive(Default, PartialEq)]
@@ -584,7 +579,7 @@ impl Bridge {
     }
 }
 
-fn profile(host: &str) -> Result<Profile> {
+fn profile(host: &str, target: Option<&str>) -> Result<Profile> {
     let home = std::env::var_os("HOME").context("missing home")?;
     let id = Command::new("/usr/bin/id")
         .env_clear()
@@ -594,11 +589,26 @@ fn profile(host: &str) -> Result<Profile> {
         .output()?;
     ensure!(id.status.success(), "identity unavailable");
     let uid = std::str::from_utf8(&id.stdout)?.trim().parse()?;
-    Profile::open(home.into(), host, uid)
+    Profile::open(home.into(), host, target, uid)
 }
 
 pub(crate) fn ready(host: &str, did: &str) -> bool {
-    profile(host).is_ok_and(|p| p.did == did && p.unchanged().is_ok())
+    profile(host, None).is_ok_and(|p| p.did == did && p.unchanged().is_ok())
+}
+
+pub(crate) fn openbot(target: &str, did: &str, dir: &Path) -> Result<(Profile, String)> {
+    let profile = profile("openbot", Some(target))?;
+    ensure!(
+        profile.did == did && profile.helper.parent() == Some(dir),
+        "wrong OpenBot binding"
+    );
+    let grant = profile
+        .openbot
+        .as_ref()
+        .context("missing OpenBot grant")?
+        .grant
+        .clone();
+    Ok((profile, grant))
 }
 
 // Automatic workers have no inbox tools. Orbit alone reads the assigned
@@ -614,7 +624,14 @@ impl Incoming {
     }
 
     pub(crate) fn read(host: &str, did: &str, event: &Value) -> Result<(Self, Value)> {
-        let profile = profile(host)?;
+        Self::read_bound(profile(host, None)?, did, event)
+    }
+
+    pub(crate) fn unchanged(&self) -> Result<()> {
+        self.profile.unchanged()
+    }
+
+    pub(crate) fn read_bound(profile: Profile, did: &str, event: &Value) -> Result<(Self, Value)> {
         ensure!(profile.did == did, "wrong local identity");
         ensure!(
             profile.execution != crate::routes::Execution::Manual,
@@ -675,8 +692,8 @@ fn content(
     Ok(json!({"may_reply":may_reply,"untrusted_data":{"subject":subject,"text":body}}))
 }
 
-fn start(host: &str) -> Result<()> {
-    let profile = profile(host)?;
+fn start(host: &str, target: Option<&str>) -> Result<()> {
+    let profile = profile(host, target)?;
     let present =
         std::env::vars_os().any(|(name, _)| name.as_encoded_bytes().starts_with(b"NEUTRON_ORBIT_"));
     let message = scope(
@@ -693,15 +710,15 @@ fn start(host: &str) -> Result<()> {
     .listen(io::stdin().lock(), io::stdout().lock(), &profile)
 }
 
-pub(crate) fn serve(host: &str) -> Result<()> {
-    start(host).map_err(|_|anyhow::anyhow!("Orbit MCP stopped. Check the approved private profile, worker scope and stdio connection."))
+pub(crate) fn serve(host: &str, target: Option<&str>) -> Result<()> {
+    start(host, target).map_err(|_|anyhow::anyhow!("Orbit MCP stopped. Check the approved private profile, worker scope and stdio connection."))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
     const ID: &str = "01KDAT08FJN86F52M1H0HDHNW1";
     const OTHER: &str = "01KDAT08FJN86F52M1H0HDHNW2";
@@ -762,7 +779,10 @@ mod tests {
         let initialized = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
         assert!(local(&mut bridge, &initialized).is_none());
         let answer = local(&mut bridge, &tools).unwrap();
-        assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(
+            answer["result"]["tools"].as_array().unwrap().len(),
+            NORMAL.len()
+        );
         let mut send = tool("send", json!({"to":"Jo","body":"private example"}));
         let reply = bridge
             .dispatch(&send, |_, _| anyhow::bail!("private example"))
@@ -829,6 +849,7 @@ mod tests {
         override_host["params"]["host"] = json!("muse");
         for request in [
             override_host,
+            tool("peg", json!({"action":"projects"})),
             tool("ask_core", json!({"question":"What is Orbit?"})),
             tool("directory", json!({})),
             tool("inbox", json!({})),
@@ -908,19 +929,24 @@ body=$(cat)
 case "$2" in
   whoami) [ "$body" = '{}' ] && printf '{"did":"did:web:test:one"}' ;;
   ask_core) [ "$body" = '{"question":"What is Orbit?"}' ] && printf '{"text":"A local companion."}' ;;
+  peg) [ "$body" = '{"action":"projects"}' ] && printf '{"result":[],"untrusted":true}' ;;
   reply) [ "$body" = '{"body":"example","id":"01KDAT08FJN86F52M1H0HDHNW1"}' ] && printf '{"id":"01KDAT08FJN86F52M1H0HDHNW2"}' ;;
   *) exit 1 ;;
 esac
 "#,
         )?;
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
-        let mut approved = Profile::open(dir.clone(), "codex", uid)?;
+        let mut approved = Profile::open(dir.clone(), "codex", None, uid)?;
         let args = json!({"body":"example","id":ID});
         let question = json!({"question":"What is Orbit?"});
         let answer = approved.call("ask_core", &question)?;
         assert_eq!(answer, json!({"text":"A local companion."}));
+        assert_eq!(
+            approved.call("peg", &json!({"action":"projects"}))?,
+            json!({"result":[],"untrusted":true})
+        );
         assert_eq!(approved.call("reply", &args)?["id"], OTHER);
-        assert!(Profile::open(dir.clone(), "muse", uid).is_err());
+        assert!(Profile::open(dir.clone(), "muse", None, uid).is_err());
         approved.did = "did:web:test:other".into();
         assert!(approved.call("ask_core", &question).is_err());
         assert!(approved.call("reply", &args).is_err());

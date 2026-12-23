@@ -13,6 +13,7 @@ pub(crate) struct Binding {
     pub target: String,
     pub helper: PathBuf,
     pub model: Option<String>,
+    pub openbot_grant: Option<String>,
     report: Value,
     pub routes: crate::routes::Routes,
 }
@@ -37,6 +38,16 @@ pub(crate) fn cli(host: &str) -> bool {
 }
 
 pub(crate) fn target(host: &str, target: &str, automatic: bool) -> Result<()> {
+    if host == "openbot" {
+        let id = target
+            .strip_prefix("agent-")
+            .context("use the OpenBot agent ID")?;
+        ensure!(
+            automatic && crate::worker::openbot::uuid(id),
+            "use a canonical OpenBot agent ID"
+        );
+        return Ok(());
+    }
     if dedicated(host) {
         ensure!(automatic && target == "-", "use - and --auto-sessions");
         return Ok(());
@@ -67,6 +78,7 @@ pub(crate) fn bindings(config: &Value) -> Result<Vec<Binding>> {
     let mut identities = HashSet::new();
     let mut profiles = HashSet::new();
     let mut targets = HashSet::new();
+    let mut grants = HashSet::new();
     let mut result = Vec::new();
     for row in agents {
         let did = field(row, "did")?;
@@ -88,8 +100,18 @@ pub(crate) fn bindings(config: &Value) -> Result<Vec<Binding>> {
                 "OpenCode requires --model provider/model"
             );
         }
-        if host != "desktop" {
-            ensure!(targets.insert(host), "one identity per CLI harness");
+        if host == "openbot" {
+            let grant = field(row, "openbot_grant")?;
+            ensure!(
+                row["accept_native_tools"] == true
+                    && row.get("execution").is_some()
+                    && crate::worker::openbot::valid_grant_name(grant)
+                    && grants.insert(grant)
+                    && targets.insert((host, destination)),
+                "OpenBot requires explicit permissions and one unique grant per agent"
+            );
+        } else if host != "desktop" {
+            ensure!(targets.insert((host, "")), "one identity per CLI harness");
         }
         let report = json!({
             "id": id.to_string(), "name": name, "harness": host,
@@ -101,6 +123,7 @@ pub(crate) fn bindings(config: &Value) -> Result<Vec<Binding>> {
             host: host.into(),
             target: destination.into(),
             helper,
+            openbot_grant: row["openbot_grant"].as_str().map(str::to_owned),
             model: row["model"].as_str().map(str::to_owned),
             report,
             routes: crate::routes::Routes::parse(host, row)?,
@@ -183,6 +206,35 @@ pub fn serve(path: &Path, trial: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openbot_needs_separate_local_targets_grants_and_explicit_permissions() {
+        let binding = |name: &str| {
+            json!({"host":"openbot","target":format!("agent-{}",Uuid::new_v4()),
+            "did":format!("did:key:{name}"),"helper":format!("/private/{name}/helper"),"openbot_grant":name,
+            "auto_sessions":true,"execution":"manual","accept_native_tools":true})
+        };
+        let config = json!({"id":Uuid::new_v4().to_string(),"name":"Studio","agents":[binding("one"),binding("two")]});
+        let result = bindings(&config).unwrap();
+        assert_eq!(result.len(), 2);
+        assert!(!result[0].report.to_string().contains(&result[0].target));
+        for field in ["target", "openbot_grant", "helper", "did"] {
+            let mut other = config.clone();
+            other["agents"][1][field] = config["agents"][0][field].clone();
+            assert!(bindings(&other).is_err());
+        }
+        for (field, bad) in [
+            ("target", json!("my-bot")),
+            ("execution", Value::Null),
+            ("accept_native_tools", json!(false)),
+            ("openbot_grant", json!("../another")),
+            ("auto_sessions", json!(false)),
+        ] {
+            let mut other = config.clone();
+            other["agents"][1][field] = bad;
+            assert!(bindings(&other).is_err());
+        }
+    }
 
     #[test]
     fn one_cli_identity_per_machine_and_no_local_paths_in_reports() {
