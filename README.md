@@ -12,7 +12,7 @@ message content from senders are ignored.
 
 ## Install on macOS or Linux
 
-[Release v0.1.9](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.9)
+[Release v0.1.10](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.10)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -34,7 +34,7 @@ With the owner's approval, install or replace the local binary.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.9
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.10
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -107,8 +107,10 @@ and reload Orbit. Setup preserves explicit opt-outs and pinned routes.
   acknowledging the assigned message.
 - Muse uses [native headless sessions](https://dev.meta.ai/docs/muse-code/extending)
   with an empty toolset and an untrusted workspace. Orbit verifies the
-  recipient, peer and thread, passes the subject and text through stdin,
-  and accepts only silence or a bounded text reply to that message.
+  recipient, peer and thread. It supplies the subject and text on stdin
+  through a read-only file descriptor. The temporary file is unlinked
+  before any text is written. Orbit accepts only silence or a bounded
+  text reply to that message.
   Muse keeps each agent’s session data and bundled tools under
   `~/.local/share/neutron-orbit/muse-data`. Each peer and thread has
   its own private workspace. Muse refuses to resume a session in a

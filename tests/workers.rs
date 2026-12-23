@@ -176,6 +176,7 @@ esac
 [ "$XDG_CONFIG_HOME" != "$PWD" ] && [ -z "$EXAMPLE_SECRET" ] || exit 7
 case "$*" in *--yolo*|*--trust-workspace*|*--disable-approval*|*--allow-workspace-switch*|*SYNTHETIC*) exit 8;; esac
 [ "$2" = "--workspace" ] && [ "$3" -ef "$PWD" ] && [ "$PWD" != "$XDG_DATA_HOME" ] || exit 12
+[ -f /dev/stdin ] && [ ! -e "$XDG_CONFIG_HOME/prompt" ] || exit 13
 IFS= read -r instructions || exit 9
 IFS= read -r data || [ -n "$data" ] || exit 10
 case "$data" in *FIRST-SYNTHETIC*|*SECOND-SYNTHETIC*) ;; *) exit 11;; esac
