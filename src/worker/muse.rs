@@ -105,6 +105,13 @@ fn open(scope: &Scope<'_>, session: Option<&str>) -> Result<Value> {
     Ok(json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}))
 }
 
+fn supports_bridge(handshake: &Value) -> bool {
+    handshake["sessionDurability"] == "durable"
+        && handshake["grantedCapabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == "sessionMcp"))
+}
+
 pub(super) fn wake(scope: &Scope<'_>, session: Option<&str>, deadline: Instant) -> Result<Job> {
     let mut cmd = Command::new("muse");
     let settings = settings()?;
@@ -121,13 +128,14 @@ pub(super) fn wake(scope: &Scope<'_>, session: Option<&str>, deadline: Instant) 
     let mut worker = Process::spawn(&mut cmd)?;
     worker.write(
         &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-            "clientInfo":{"name":"orbit","version":env!("CARGO_PKG_VERSION")}
+            "clientInfo":{"name":"orbit","version":env!("CARGO_PKG_VERSION")},
+            "capabilities":{"requestedCapabilities":["sessionMcp"],"userInputDialogs":false}
         }}),
     )?;
-    ensure!(
-        worker.result(1, deadline)?["sessionDurability"] == "durable",
-        "Muse sessions must be durable"
-    );
+    if !supports_bridge(&worker.result(1, deadline)?) {
+        eprintln!("Muse must support durable sessions and grant the sessionMcp capability.");
+        bail!("unsupported Muse session host");
+    }
     worker.write(&json!({"jsonrpc":"2.0","method":"initialized"}))?;
     worker.write(&open(scope, session)?)?;
     let result = worker.result(2, deadline)?;
@@ -232,6 +240,19 @@ pub(super) fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_durable_host_must_also_grant_the_session_bridge() {
+        let mut reply = json!({"sessionDurability":"durable"});
+        assert!(!supports_bridge(&reply));
+        reply["grantedCapabilities"] = json!(["sessionRename"]);
+        assert!(!supports_bridge(&reply));
+        reply["grantedCapabilities"] = json!(["sessionMcp"]);
+        assert!(supports_bridge(&reply));
+        reply["sessionDurability"] = json!("memory");
+        assert!(!supports_bridge(&reply));
+    }
+
     #[test]
     fn only_the_restricted_bridge_can_get_one_time_permission() {
         let name = "mcp__orbit__reply";
