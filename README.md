@@ -93,10 +93,13 @@ setup keeps the approved model and refuses a different one.
 
 ### Choose what a worker can do
 
-Use `orbit policy <host> <mode>` on this machine after opting in to automatic
-sessions, for example `orbit policy claude read-only`. Check the saved mode
-with `orbit status`. Changing it reloads the listener. Interactive MCP tools
-continue to use the approved agent's existing permissions.
+To start in a particular mode, append `--execution MODE` to an automatic
+setup command, after any model argument. For example, use
+`orbit setup claude - "$HELPER" --auto-sessions --execution read-only`.
+Repeating setup preserves the saved mode and refuses a different one.
+Use `orbit policy <host> <mode>` on this machine to change it later. Check
+the saved mode with `orbit status`. Changing it reloads the listener.
+Interactive MCP tools continue to use the approved agent's existing permissions.
 
 | Mode | Background behavior |
 | --- | --- |

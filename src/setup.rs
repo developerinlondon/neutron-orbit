@@ -106,6 +106,16 @@ fn machine(previous: Option<&str>, binding: Value) -> Result<Option<String>> {
                     "this agent uses another model; review machine.json"
                 );
             }
+            if let Some(mode) = binding.get("execution") {
+                if row["auto_sessions"] == true {
+                    ensure!(
+                        row.get("execution").map_or(mode == "reply", |v| v == mode),
+                        "execution mode differs; use orbit policy to change it"
+                    );
+                } else {
+                    row["execution"] = mode.clone();
+                }
+            }
             if binding["auto_sessions"] == true && row["auto_sessions"] != true {
                 ensure!(
                     row.get("auto_sessions").is_none(),
@@ -311,7 +321,14 @@ pub fn policy(host: &str, execution: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn run(host: &str, target: &str, helper: &Path, auto: bool, model: Option<&str>) -> Result<()> {
+pub fn run(
+    host: &str,
+    target: &str,
+    helper: &Path,
+    auto: bool,
+    model: Option<&str>,
+    execution: Option<&str>,
+) -> Result<()> {
     ensure!(
         !auto || crate::machine::cli(host),
         "automatic sessions require a CLI binding"
@@ -354,6 +371,10 @@ pub fn run(host: &str, target: &str, helper: &Path, auto: bool, model: Option<&s
     }
     if let Some(model) = model {
         binding["model"] = json!(model);
+    }
+    if let Some(mode) = execution {
+        binding["execution"] = json!(mode);
+        crate::routes::Routes::parse(host, &binding)?;
     }
     let dir = base.join(".config/neutron-orbit");
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;

@@ -20,7 +20,7 @@ const USAGE: &str = "Usage: orbit status [--json]
        orbit --version
        orbit <recipient-did|--test-session> <host> <target>
        orbit watch <recipient-did> <host> <target> <absolute-helper-path>
-       orbit setup <host> <target> <absolute-helper-path> [--auto-sessions [--model provider/model]]
+       orbit setup <host> <target> <absolute-helper-path> [--auto-sessions [--model provider/model] [--execution MODE]]
        orbit policy <host> <manual|read-only|reply>
        orbit mcp <codex|muse|claude|grok|opencode>
        orbit serve <absolute-path-to-machine.json>
@@ -192,8 +192,12 @@ fn main() -> Result<()> {
     if let [mode, host, target, helper, options @ ..] = args.as_slice()
         && mode == "setup"
     {
+        let (options, execution) = match options {
+            [rest @ .., opt, mode] if opt == "--execution" => (rest, Some(mode.as_str())),
+            _ => (options, None),
+        };
         let (auto, model) = match options {
-            [] => (false, None),
+            [] if execution.is_none() => (false, None),
             [flag] if flag == "--auto-sessions" => (true, None),
             [flag, opt, model]
                 if flag == "--auto-sessions" && opt == "--model" && host == "opencode" =>
@@ -202,7 +206,7 @@ fn main() -> Result<()> {
             }
             _ => bail!(USAGE),
         };
-        return setup::run(host, target, helper.as_ref(), auto, model);
+        return setup::run(host, target, helper.as_ref(), auto, model, execution);
     }
     if let [mode, did, host, target, helper] = args.as_slice()
         && mode == "watch"

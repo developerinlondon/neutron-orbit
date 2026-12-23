@@ -148,10 +148,14 @@ fn dedicated_workers_require_consent_and_an_approved_opencode_model() {
         assert!(!setup(&[auto, "--model", bad]));
     }
     let model = "router/vendor/Example-1.0:fast";
-    assert!(setup(&[auto, "--model", model]));
+    assert!(!setup(&[auto, "--model", model, "--execution", "shell"]));
+    assert!(setup(&[auto, "--model", model, "--execution", "read-only"]));
     let config = f.config();
+    assert_eq!(config["agents"][0]["execution"], "read-only");
     assert!(setup(&[auto]));
     assert!(setup(&[auto, "--model", model]));
+    assert!(setup(&[auto, "--execution", "read-only"]));
+    assert!(!setup(&[auto, "--execution", "reply"]));
     assert!(!setup(&[auto, "--model", "different/provider"]));
     assert_eq!(f.config(), config);
     assert_eq!(config["agents"][0]["model"], model);
