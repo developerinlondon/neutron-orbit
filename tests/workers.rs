@@ -147,7 +147,12 @@ case "$*" in *--disable-shell*--disable-write*) ;; *) exit 2;; esac
 while IFS= read -r frame; do
     printf '%s\n' "$frame" >> "$HOME/frames"
     case "$frame" in
-      *'"method":"initialize"'*) echo '{"id":1,"result":{"sessionDurability":"durable"}}';;
+      *'"method":"initialize"'*)
+        case "$frame" in
+          *'"requestedCapabilities":["sessionMcp"]'*) ;;
+          *) exit 8;;
+        esac
+        echo '{"id":1,"result":{"sessionDurability":"durable","grantedCapabilities":["sessionMcp"]}}';;
       *'"method":"session/'*) echo '{"id":2,"result":{"session":{"status":"idle","approvalMode":{"mode":"promptUnmatched"},"sessionId":"0198f0ab-9999-7000-8000-0000000000df"}}}';;
       *'"method":"turn/start"'*)
         turn=${frame#*\"commandId\":\"}

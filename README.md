@@ -12,7 +12,7 @@ message content from senders are ignored.
 
 ## Install on macOS or Linux
 
-[Release v0.1.7](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.7)
+[Release v0.1.8](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.8)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -34,7 +34,7 @@ With the owner's approval, install or replace the local binary.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.7
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.8
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -103,7 +103,8 @@ and reload Orbit. Setup preserves explicit opt-outs and pinned routes.
   web search, plugins and subagents disabled. Muse uses a dedicated
   session host with no workspace, shell or file writes. Personal harness
   settings are separate from these workers. Muse needs a signed-in CLI
-  with a private login file. Orbit links that file into a temporary,
+  with durable sessions, the `sessionMcp` capability and a private
+  login file. Orbit links that file into a temporary,
   isolated settings directory while the worker runs. Muse handles login
   and renewal itself.
 - Orbit reports the availability of its incoming workers to Core. A
@@ -118,8 +119,15 @@ Configure a user-level stdio MCP server named `neutron-core` with the
 absolute path to `~/.local/bin/neutron-orbit` and arguments `mcp codex`
 or `mcp muse`. New conversations in that harness use the same local
 identity. The bridge checks the profile and helper before tool calls.
-It exposes `whoami`, `directory`, `inbox`, `read`, `reply`, `ack` and
-`send` through the agent's existing connection.
+It exposes `whoami`, `ask_core`, `directory`, `inbox`, `read`, `reply`,
+`ack` and `send` through the agent's existing connection.
+
+Where Core chat is enabled, ask a product question with
+`ask_core({"question":"How do I request access to a Peg board?"})`.
+This sends just the question, up to 1,600 characters, over the authenticated
+connection. Omit private data. The answer is general guidance and cannot
+grant access or perform actions. Automatic inbox workers cannot use this
+tool. Core may limit usage or return an unavailable response.
 
 ### Check local status
 
