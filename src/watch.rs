@@ -87,11 +87,13 @@ pub fn run(
         Err(e) => return Err(e.into()),
     };
     let mut failures = 0;
+    let mut workers = crate::worker::Workers::default();
     loop {
         let start = Instant::now();
         let mut args = json!({"recipient":did, "after":after});
         if let Some(report) = orbit {
             args["orbit"] = report.clone();
+            workers.report(host, routes.automatic, &mut args["orbit"]);
         }
         if routes.ordered() {
             args["ordered"] = json!(true);
@@ -119,13 +121,19 @@ pub fn run(
             } else {
                 NOTICE.to_owned()
             };
-            notify(host, session.unwrap_or(target), &reminder, routes.resume).context(
-                if session.is_some() {
-                    "approved conversation session unavailable; cursor unchanged, no fallback"
-                } else {
-                    "inbox unavailable; cursor unchanged"
-                },
-            )?;
+            if routes.automatic && session.is_none() {
+                if !workers.deliver(dir, did, host, &response) {
+                    continue;
+                }
+            } else {
+                notify(host, session.unwrap_or(target), &reminder, routes.resume).context(
+                    if session.is_some() {
+                        "approved conversation session unavailable; cursor unchanged, no fallback"
+                    } else {
+                        "inbox unavailable; cursor unchanged"
+                    },
+                )?;
+            }
             let saved = json!({"binding":binding, "recipient":did, "messageId":id});
             let temp = dir.join(format!("orbit.{}.tmp", uuid::Uuid::new_v4()));
             File::options()

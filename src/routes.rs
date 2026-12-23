@@ -6,6 +6,7 @@ use std::collections::HashMap;
 pub(crate) struct Routes {
     sessions: HashMap<String, HashMap<String, String>>,
     pub resume: bool,
+    pub automatic: bool,
 }
 
 pub(crate) fn ulid(id: &str) -> bool {
@@ -42,7 +43,7 @@ pub(crate) fn valid_did(value: &str) -> bool {
     true
 }
 
-fn conversation(row: &Value) -> Result<(&str, &str)> {
+pub(crate) fn conversation(row: &Value) -> Result<(&str, &str)> {
     let sender = row["senderDid"]
         .as_str()
         .filter(|s| valid_did(s))
@@ -63,9 +64,22 @@ impl Routes {
             }
             None => host == "codex",
         };
+        let automatic = match agent.get("auto_sessions") {
+            None => false,
+            Some(value) => {
+                ensure!(
+                    matches!(host, "codex" | "muse"),
+                    "only CLI bindings support automatic sessions"
+                );
+                value
+                    .as_bool()
+                    .context("auto_sessions must be true or false")?
+            }
+        };
         let mut routes = Self {
             sessions: HashMap::new(),
             resume,
+            automatic,
         };
         if let Some(value) = agent.get("routes") {
             ensure!(
@@ -92,7 +106,7 @@ impl Routes {
     }
 
     pub fn ordered(&self) -> bool {
-        !self.sessions.is_empty()
+        self.automatic || !self.sessions.is_empty()
     }
 
     pub fn count(&self) -> usize {

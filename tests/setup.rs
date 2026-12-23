@@ -115,6 +115,32 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn enabling_automatic_sessions_preserves_existing_routes_and_target() {
+    let f = Fixture::new();
+    let helper = f.helper("alpha", "did:key:zAgent");
+    f.setup("codex", SESSION, &helper, true);
+    let mut config = f.config();
+    config["agents"][0]["routes"] = json!([{
+        "senderDid":"did:key:zPeer","threadId":"01KDAT08FJN86F52M1H0HDHNW1","target":SESSION
+    }]);
+    write(&f.config, &config.to_string(), 0o600);
+    let status = Command::new(f.bin.join("neutron-orbit"))
+        .env_clear()
+        .env("HOME", &f.home)
+        .env("PATH", &f.bin)
+        .args(["setup", "codex", SESSION])
+        .arg(&helper)
+        .arg("--auto-sessions")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    config["agents"][0]["auto_sessions"] = json!(true);
+    assert_eq!(f.config(), config);
+    f.setup("codex", SESSION, &helper, true);
+    assert_eq!(f.config(), config);
+}
+
+#[test]
 fn setup_keeps_one_private_machine_and_reloads_only_for_new_bindings() {
     let fixture = Fixture::new();
     let helper = fixture.helper("alpha", "did:web:alpha");

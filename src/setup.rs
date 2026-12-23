@@ -12,7 +12,7 @@ const LABEL: &str = "ai.neutroncore.orbit";
 const EXEC: &str =
     "ExecStart=%h/.local/bin/neutron-orbit serve %h/.config/neutron-orbit/machine.json";
 
-fn read(path: &Path, private: bool) -> Result<Option<String>> {
+pub(crate) fn read(path: &Path, private: bool) -> Result<Option<String>> {
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -37,7 +37,7 @@ fn read(path: &Path, private: bool) -> Result<Option<String>> {
     Ok(Some(fs::read_to_string(path)?))
 }
 
-fn save(path: &Path, contents: &str, previous: Option<&str>) -> Result<()> {
+pub(crate) fn save(path: &Path, contents: &str, previous: Option<&str>) -> Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
     let mut file = File::options()
         .write(true)
@@ -90,7 +90,8 @@ fn machine(previous: Option<&str>, binding: Value) -> Result<Option<String>> {
         .and_then(Value::as_array_mut)
         .context("missing agents")?;
     let mut known = false;
-    for row in agents.iter() {
+    let mut changed = false;
+    for row in agents.iter_mut() {
         if row["did"] == binding["did"] {
             ensure!(
                 ["host", "target", "helper"]
@@ -99,6 +100,14 @@ fn machine(previous: Option<&str>, binding: Value) -> Result<Option<String>> {
                 "this agent already has a different listener; review machine.json"
             );
             known = true;
+            if binding["auto_sessions"] == true && row["auto_sessions"] != true {
+                ensure!(
+                    row.get("auto_sessions").is_none(),
+                    "automatic sessions are disabled for this agent"
+                );
+                row["auto_sessions"] = json!(true);
+                changed = true;
+            }
         } else {
             ensure!(
                 helper_dir(row)? != helper_dir(&binding)?,
@@ -110,7 +119,7 @@ fn machine(previous: Option<&str>, binding: Value) -> Result<Option<String>> {
         agents.push(binding);
     }
     crate::machine::validate_config(&config)?;
-    if known {
+    if known && !changed {
         return Ok(None);
     }
     Ok(Some(format!(
@@ -247,7 +256,11 @@ fn short_name(binary: &Path) {
     }
 }
 
-pub fn run(host: &str, target: &str, helper: &Path) -> Result<()> {
+pub fn run(host: &str, target: &str, helper: &Path, auto: bool) -> Result<()> {
+    ensure!(
+        !auto || matches!(host, "codex" | "muse"),
+        "automatic sessions require a CLI binding"
+    );
     ensure!(
         matches!(host, "codex" | "muse" | "desktop"),
         "unsupported listener"
@@ -280,7 +293,10 @@ pub fn run(host: &str, target: &str, helper: &Path) -> Result<()> {
         "invalid agent DID"
     );
     let helper = helper.to_str().context("expected a UTF-8 helper path")?;
-    let binding = json!({"did":did, "host":host, "target":target, "helper":helper});
+    let mut binding = json!({"did":did, "host":host, "target":target, "helper":helper});
+    if auto {
+        binding["auto_sessions"] = json!(true);
+    }
     let dir = base.join(".config/neutron-orbit");
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     let meta = dir.symlink_metadata()?;
