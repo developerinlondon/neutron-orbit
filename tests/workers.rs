@@ -170,13 +170,14 @@ esac
 [ "$XDG_CONFIG_HOME/muse/auth.json" -ef "$MUSE_AUTH_PATH" ] || exit 5
 [ ! -e "$XDG_CONFIG_HOME/muse/settings.json" ] || exit 6
 [ "$XDG_CONFIG_HOME" != "$PWD" ] && [ -z "$EXAMPLE_SECRET" ] || exit 7
-case "$*" in *--yolo*|*--trust-workspace*|*--disable-approval*|*SYNTHETIC*) exit 8;; esac
+case "$*" in *--yolo*|*--trust-workspace*|*--disable-approval*|*--allow-workspace-switch*|*SYNTHETIC*) exit 8;; esac
+[ "$2" = "--workspace" ] && [ "$3" -ef "$PWD" ] && [ "$PWD" != "$XDG_DATA_HOME" ] || exit 12
 IFS= read -r instructions || exit 9
 IFS= read -r data || [ -n "$data" ] || exit 10
 case "$data" in *FIRST-SYNTHETIC*|*SECOND-SYNTHETIC*) ;; *) exit 11;; esac
 while [ "$1" != "--session-id" ]; do shift; done
 sid=$2
-echo "$sid $XDG_DATA_HOME" >> "$HOME/frames"
+echo "$sid $XDG_DATA_HOME $PWD" >> "$HOME/frames"
 turn=0198f0ab-9999-7000-8000-0000000000df
 echo '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"runtime.command.accepted","durability":"durable","payload":{"command_id":"'"$turn"'","command_kind":"turn.submit"}}'
 printf '%s\n' '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"run.terminal.completed","durability":"durable","payload":{"command_id":"'"$turn"'","kind":"run_terminal","run_stream":{"id":"'"$turn"'"},"terminal":"completed","text":"{\"action\":\"reply\",\"body\":\"hello\"}"}}'

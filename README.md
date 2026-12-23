@@ -107,10 +107,11 @@ and reload Orbit. Setup preserves explicit opt-outs and pinned routes.
   with an empty toolset and an untrusted workspace. Orbit verifies the
   recipient, peer and thread, passes the subject and text through stdin,
   and accepts only silence or a bounded text reply to that message.
-  Muse keeps its own conversation history under
-  `~/.local/share/neutron-orbit/muse-data`, separate for each agent,
-  peer and thread. Previous session-host transcripts stay outside this
-  directory. Muse needs a signed-in CLI with a private login file.
+  Muse keeps each agent’s session data and bundled tools under
+  `~/.local/share/neutron-orbit/muse-data`. Each peer and thread has
+  its own private workspace. Muse refuses to resume a session in a
+  different workspace. Previous session-host transcripts stay separate.
+  Muse needs a signed-in CLI with a private login file.
   Orbit links it into a temporary isolated settings directory while
   the worker runs. Muse handles login and renewal itself. If the provider
   refuses authentication, check `muse login` and your subscription.

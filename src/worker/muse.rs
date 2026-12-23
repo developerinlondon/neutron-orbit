@@ -99,19 +99,20 @@ fn command(
     session: &str,
 ) -> Result<Command> {
     let home = PathBuf::from(std::env::var_os("HOME").context("missing HOME")?);
-    // Even an accidentally reused UUID cannot load another conversation's history.
+    // Muse extracts its bundled plugins into each data root. Reuse those
+    // within an identity, but require a distinct workspace for each thread.
     let data = home
         .join(".local/share/neutron-orbit/muse-data")
-        .join(conversation_key(scope.did, event)?);
-    DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(&data)?;
-    let meta = data.symlink_metadata()?;
-    ensure!(
-        meta.is_dir() && meta.uid() == home.metadata()?.uid() && meta.mode() & 0o077 == 0,
-        "unsafe Muse data directory"
-    );
+        .join(hex::encode(Sha256::digest(scope.did.as_bytes())));
+    let workspace = scope.dir.join(conversation_key(scope.did, event)?);
+    for path in [&data, &workspace] {
+        DirBuilder::new().mode(0o700).recursive(true).create(path)?;
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            meta.is_dir() && meta.uid() == home.metadata()?.uid() && meta.mode() & 0o077 == 0,
+            "unsafe Muse worker directory"
+        );
+    }
     let mut cmd = Command::new("muse");
     cmd.env_clear()
         .env("HOME", home)
@@ -121,9 +122,9 @@ fn command(
         .env("XDG_CONFIG_HOME", &settings.dir)
         .env("XDG_DATA_HOME", data)
         .env("MUSE_AUTH_PATH", &settings.auth)
-        .current_dir(scope.dir)
+        .current_dir(&workspace)
         .args(["exec", "--workspace"])
-        .arg(scope.dir)
+        .arg(workspace)
         .args([
             "--disable-shell",
             "--disable-write",
@@ -271,7 +272,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn data_is_isolated_by_agent_peer_and_conversation() {
+    fn workspaces_are_isolated_by_agent_peer_and_conversation() {
         let mut event =
             json!({"threadId":"01KDAT08FJN86F52M1H0HDHNW2","senderDid":"did:key:zPeer"});
         let key = conversation_key("did:key:zAgent", &event).unwrap();
