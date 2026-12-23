@@ -347,7 +347,11 @@ fn valid_args(name: &str, args: &Value, message: Option<&str>) -> bool {
     if name == "send" && args["to"].as_str().is_none_or(|s| s.trim().is_empty()) {
         return false;
     }
-    if name == "ask_core" && args["question"].as_str().is_none_or(|s| s.trim().is_empty()) {
+    if name == "ask_core"
+        && args["question"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+    {
         return false;
     }
     if matches!(name, "reply" | "send") && input.contains_key("body") == input.contains_key("parts")
