@@ -88,6 +88,24 @@ esac
     fn calls(&self) -> String {
         fs::read_to_string(self.home.join("calls")).unwrap()
     }
+
+    fn status(&self, as_json: bool) -> String {
+        let mut cmd = Command::new(self.bin.join("neutron-orbit"));
+        cmd.env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", &self.bin)
+            .arg("status");
+        if as_json {
+            cmd.arg("--json");
+        }
+        let output = cmd.output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn snapshot(&self) -> Value {
+        serde_json::from_str(&self.status(true)).unwrap()
+    }
 }
 
 impl Drop for Fixture {
@@ -121,6 +139,10 @@ fn setup_keeps_one_private_machine_and_reloads_only_for_new_bindings() {
         ));
     }
     assert!(fixture.home.join("running").is_file());
+    assert_eq!(
+        fs::read_link(fixture.bin.join("orbit")).unwrap(),
+        Path::new("neutron-orbit")
+    );
     let mut initial = initial;
     initial["agents"][0]["resume"] = json!(false);
     initial["agents"][0]["routes"] = json!([{
@@ -146,6 +168,86 @@ fn setup_keeps_one_private_machine_and_reloads_only_for_new_bindings() {
         assert_eq!(calls.matches("--user enable ").count(), 1);
         assert_eq!(calls.matches("--user restart ").count(), 2);
     }
+}
+
+#[test]
+fn setup_never_overwrites_a_competing_program_or_dangling_link() {
+    let f = Fixture::new();
+    let alias = f.bin.join("orbit");
+    let alpha = f.helper("alpha", "did:web:alpha");
+    write(&alias, "existing command", 0o700);
+    f.setup("codex", SESSION, &alpha, true);
+    assert_eq!(fs::read_to_string(&alias).unwrap(), "existing command");
+    fs::remove_file(&alias).unwrap();
+    symlink("other", &alias).unwrap();
+    f.setup("codex", SESSION, &alpha, true);
+    assert_eq!(fs::read_link(alias).unwrap(), Path::new("other"));
+}
+
+#[test]
+fn status_never_bootstraps_or_starts_a_helper() {
+    let f = Fixture::new();
+    assert_eq!(f.snapshot()["state"], "unconfigured");
+    assert!(!f.home.join(".config").exists());
+    write(&f.config, "unreadable configuration", 0o600);
+    assert_eq!(f.snapshot()["state"], "unavailable");
+    assert!(!f.status(false).contains("unreadable configuration"));
+    assert!(!f.home.join("calls").exists());
+}
+
+#[test]
+fn report_existing_locks_and_private_matching_cursors_without_leaking_session_data() {
+    let f = Fixture::new();
+    let helper = f.home.join("private-profile/helper");
+    write(&helper, "#!/bin/sh\necho called > \"$HOME/calls\"\n", 0o700);
+    let org = json!({"id":Uuid::new_v4().to_string(),"name":"Studio","agents":[{
+        "did":"did:web:alpha","host":"codex","target":SESSION,"helper":helper,
+        "routes":[{"senderDid":"did:key:zPeer","threadId":"01KDAT08FJN86F52M1H0HDHNW1","target":SESSION}]
+    }]});
+    write(&f.config, &org.to_string(), 0o600);
+    let status = f.snapshot();
+    assert_eq!(status["state"], "offline");
+    assert_eq!(status["machine_lock"], "missing");
+    assert_eq!(status["agents"][0]["notification"], "none");
+    assert_eq!(status["agents"][0]["route_count"], 1);
+    let machine = f.config.with_extension("lock");
+    let listener = helper.with_file_name("orbit.lock");
+    assert!(!machine.exists() && !listener.exists());
+    let locks = [machine, listener].map(|path| {
+        write(&path, "", 0o600);
+        let file = fs::File::open(path).unwrap();
+        file.try_lock().unwrap();
+        file
+    });
+    let cursor = helper.with_file_name("orbit.json");
+    let id = "01KDAT08FJN86F52M1H0HDHNW2";
+    let mut entry = json!({"recipient":"did:web:alpha","messageId":id,"binding":["did:web:alpha","codex",SESSION]});
+    write(&cursor, &entry.to_string(), 0o600);
+    let live = f.snapshot();
+    assert_eq!(live["state"], "running");
+    assert_eq!(live["agents"][0]["listener_lock"], "held");
+    assert!(live["agents"][0]["last_notification_age_seconds"].is_number());
+    for output in [live.to_string(), f.status(false)] {
+        assert!(output.contains("Studio") && output.contains("did:web:alpha"));
+        for secret in [SESSION, "private-profile", "did:key:zPeer", "01KDAT08FJ"] {
+            assert!(!output.contains(secret));
+        }
+    }
+    drop(locks);
+    entry["binding"][2] = json!(Uuid::new_v4().to_string());
+    write(&cursor, &entry.to_string(), 0o600);
+    let stale = f.snapshot();
+    assert_eq!(stale["state"], "offline");
+    assert_eq!(stale["machine_lock"], "free");
+    assert_eq!(stale["agents"][0]["notification"], "stale");
+    assert!(stale["agents"][0]["last_notification_age_seconds"].is_null());
+    entry["binding"][2] = json!(SESSION);
+    write(&cursor, &entry.to_string(), 0o644);
+    let unsafe_cursor = f.snapshot();
+    assert_eq!(unsafe_cursor["agents"][0]["notification"], "unavailable");
+    assert!(unsafe_cursor["agents"][0]["last_notification_age_seconds"].is_null());
+    assert!(!f.home.join("calls").exists());
+    assert_eq!(f.config(), org);
 }
 
 #[test]

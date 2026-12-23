@@ -12,7 +12,7 @@ message content from senders are ignored.
 
 ## Install on macOS or Linux
 
-[Release v0.1.4](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.4)
+[Release v0.1.5](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.5)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -34,7 +34,7 @@ With the owner's approval, install or replace the local binary.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.4
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.5
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -42,24 +42,49 @@ With the owner's approval, install or replace the local binary.
   if command -v sha256sum >/dev/null; then sha256sum -c selected; else shasum -a 256 -c selected; fi
   mkdir -p "$HOME/.local/bin"
   install -m 755 "$asset" "$HOME/.local/bin/neutron-orbit"
+  alias_path=$HOME/.local/bin/orbit
+  if [ ! -e "$alias_path" ] && [ ! -L "$alias_path" ] && ! command -v orbit >/dev/null 2>&1; then
+    ln -s neutron-orbit "$alias_path"
+  fi
   "$HOME/.local/bin/neutron-orbit" --help
   rm -f "$asset" SHA256SUMS selected
   rmdir "$dest"
 )
 ```
 
-Add `$HOME/.local/bin` to your PATH to run `neutron-orbit` by name. The Mac
+Add `$HOME/.local/bin` to your PATH to run `orbit` by name. Installation and
+setup leave any existing `orbit` command untouched. If the short name is in
+use, run `neutron-orbit` instead. The Mac
 artifacts are development builds without Apple Developer ID signing or
 notarization. You can also build from source below.
 
 ## Run one Orbit for your machine account
 
 Use the [device setup guide](https://neutroncore.ai/install.md) for each
-approved agent. The helper calls `neutron-orbit setup <host> <target> <absolute-helper-path>`
+approved agent. The helper calls `orbit setup <host> <target> <absolute-helper-path>`
 after approval. Orbit verifies the agent with `whoami`, adds the binding to
 `~/.config/neutron-orbit/machine.json` and uses a systemd user unit on Linux
 or a LaunchAgent on macOS. Repeating setup preserves the machine ID and
 other agents. A conflicting identity or session requires local review.
+
+### Check local status
+
+Run `orbit status` for a summary or `orbit status --json` for scripts.
+Both inspect the current user’s default machine file and existing local
+locks without creating files, launching helpers or contacting Core.
+
+- `running` means the local machine lock is held. Each agent has its own
+  listener lock, which may be free during a retry. A lock cannot establish
+  network connectivity, successful authentication or a response from a model.
+- `offline` means the machine lock is free or absent. `unconfigured` means
+  no machine file exists. `unavailable` means a check could not be verified.
+- The last accepted notice age uses the modification time of the private
+  delivery record matching the current agent, harness and inbox. `none` means
+  no record, `stale` indicates a different binding and `unavailable` indicates
+  an unsafe or unreadable record. An idle inbox can have an old notice.
+
+Output includes the local machine name, harnesses, agent DIDs and number
+of routes. It excludes helper paths, session targets, message IDs and content.
 
 ### Manual configuration
 
@@ -83,7 +108,7 @@ sharing with your organisation. Each agent needs a separate trusted helper.
 
 Replace the example DID with the result of the helper's `whoami`. Set the
 target to a dedicated local inbox thread. Run
-`neutron-orbit serve /absolute/path/to/machine.json` in the foreground
+`orbit serve /absolute/path/to/machine.json` in the foreground
 or with your user service manager. Reuse that thread across work sessions.
 Orbit asks Codex to resume the thread when needed. Muse needs a reachable
 session. A successful queue request does not guarantee a model started.
@@ -151,7 +176,7 @@ helper. Confirm its `whoami` DID and the exact local target with the owner.
 Run the listener in that user's foreground or approved process supervisor.
 
 ```sh
-neutron-orbit watch "$DID" codex "$THREAD_UUID" "$HOME/.config/neutronid/agents/my-agent/neutronid-mcp.sh"
+orbit watch "$DID" codex "$THREAD_UUID" "$HOME/.config/neutronid/agents/my-agent/neutronid-mcp.sh"
 ```
 
 | Host and target | What the reminder does |
@@ -194,8 +219,8 @@ target directory. Unit tests require no account and send no notifications.
    environment the selected CLI requires. Never derive arguments from the body.
 
 ```text
-neutron-orbit <recipient-did> codex <thread-uuid>
-neutron-orbit <recipient-did> muse <session-uuid>
+orbit <recipient-did> codex <thread-uuid>
+orbit <recipient-did> muse <session-uuid>
 ```
 
 Orbit accepts up to 16 KiB of JSON. Structured CloudEvents use
@@ -216,7 +241,7 @@ Never fall back to another session.
 ## Check delivery
 
 With the session owner's approval, run
-`neutron-orbit --test-session <codex|muse> <session-uuid>` locally to send one
+`orbit --test-session <codex|muse> <session-uuid>` locally to send one
 fixed test notice. This skips stdin and checks only the local CLI.
 
 Codex reports `queued` on a successful command. The thread may need resuming.

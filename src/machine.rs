@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 
-struct Binding {
-    did: String,
-    host: String,
-    target: String,
-    helper: PathBuf,
+pub(crate) struct Binding {
+    pub did: String,
+    pub host: String,
+    pub target: String,
+    pub helper: PathBuf,
     report: Value,
-    routes: crate::routes::Routes,
+    pub routes: crate::routes::Routes,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
@@ -27,7 +27,7 @@ pub(crate) fn validate_config(config: &Value) -> Result<()> {
     bindings(config).map(drop)
 }
 
-fn bindings(config: &Value) -> Result<Vec<Binding>> {
+pub(crate) fn bindings(config: &Value) -> Result<Vec<Binding>> {
     let id = Uuid::parse_str(field(config, "id")?)?;
     let name = field(config, "name")?;
     ensure!(
