@@ -155,7 +155,7 @@ pub(super) fn wake(
     event: &Value,
     mut state: Value,
     previous: Option<&str>,
-) -> Result<Job> {
+) -> Result<Option<Job>> {
     let (profile, grant) = mcp::openbot(agent, did, dir)?;
     let (sender, thread) = routes::conversation(event)?;
     let session = lookup(&state, did, "openbot", event)?.map(str::to_owned);
@@ -174,7 +174,9 @@ pub(super) fn wake(
         &grant,
         Instant::now() + Duration::from_secs(30),
     )?;
-    let (incoming, data) = mcp::Incoming::read_bound(profile, did, event)?;
+    let Some((incoming, data)) = mcp::Incoming::read_bound(profile, did, event)? else {
+        return Ok(None);
+    };
     let rows = state["sessions"]
         .as_array_mut()
         .context("missing sessions")?;
@@ -207,10 +209,10 @@ pub(super) fn wake(
     if Some(saved.as_str()) != previous {
         setup::save(&dir.join("orbit-sessions.json"), &saved, previous)?;
     }
-    Ok(Job {
+    Ok(Some(Job {
         worker,
         session,
         incoming,
         turn: super::Turn::OpenBot(Turn { client, receipt }),
-    })
+    }))
 }

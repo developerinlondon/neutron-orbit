@@ -72,11 +72,17 @@ fi
 if [ "$2" = read ]; then
     case "$args" in
       *{FIRST}*) id={FIRST}; auto=false; body=FIRST-SYNTHETIC;;
-      *{SECOND}*) id={SECOND}; auto=true; body=SECOND-SYNTHETIC;;
+      *{SECOND}*) id={SECOND}; auto=false; body=SECOND-SYNTHETIC;;
       *) exit 10;;
     esac
     [ -s "$HOME/profile/orbit-pending.json" ] || exit 11
     echo '{{"message":{{"id":"'"$id"'","recipient":{{"did":"did:key:zAgent"}},"sender":{{"did":"did:key:zSender","verified":true}},"automatic_reply":'"$auto"',"thread_id":"{THREAD}","body":{{"trust":"untrusted_data","content":"'"$body"'"}}}}}}'
+    exit
+fi
+if [ "$2" = ack ]; then
+    echo "$args" >> "$HOME/acks"
+    case "$args" in *{FIRST}*) id={FIRST};; *) id={SECOND};; esac
+    echo '{{"id":"'"$id"'","state":"acked"}}'
     exit
 fi
 if [ "$2" = reply ]; then
@@ -142,8 +148,13 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         assert!(!saved.contains("UNTRUSTED"));
         let frames = fs::read_to_string(self.dir.join("frames")).unwrap();
         let replies = fs::read_to_string(self.dir.join("replies")).unwrap();
-        let reply: Value = serde_json::from_str(&replies).unwrap();
+        let reply: Value = serde_json::from_str(replies.lines().next().unwrap()).unwrap();
         assert_eq!(reply["body"], "hello");
+        assert!(
+            fs::read_to_string(self.dir.join("acks"))
+                .unwrap()
+                .contains(FIRST)
+        );
         assert_eq!(reply["id"], FIRST);
         assert_eq!(reply["idempotency_key"], format!("orbit-auto-{FIRST}"));
         assert!(reply.get("to").is_none());
@@ -186,7 +197,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-000
 }
 
 #[test]
-fn muse_resumes_only_its_tool_free_worker_and_suppresses_reply_loops() {
+fn muse_resumes_only_its_tool_free_worker() {
     let script = r#"#!/bin/sh
 case "$*" in
     exec*--disable-shell*--disable-write*--disable-web-tools*--no-foreign-personal-context*--approval-mode\ untrusted*--preset\ empty*--sandbox-network\ restricted*run.toolset=\[\]*--prompt-file\ /dev/stdin) ;;
@@ -273,6 +284,35 @@ fn dedicated_harnesses_resume_their_own_tool_free_sessions() {
         let rows: Vec<_> = frames.lines().collect();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], rows[1]);
+    }
+}
+
+#[test]
+fn owner_review_stays_in_the_original_thread_and_leaves_the_request_open() {
+    let script = NATIVE.replace(
+        r#"{\"action\":\"reply\",\"body\":\"hello\"}"#,
+        r#"{\"action\":\"review\"}"#,
+    );
+    let f = Test::new("claude", &script);
+    f.wait_for_turns();
+    let replies = fs::read_to_string(f.dir.join("replies")).unwrap();
+    let review: Value = serde_json::from_str(replies.lines().next().unwrap()).unwrap();
+    assert_eq!(review["id"], FIRST);
+    assert_eq!(review["kind"], "approval");
+    assert!(review.get("to").is_none());
+    assert!(!f.dir.join("acks").exists());
+}
+
+#[test]
+fn automated_answers_never_launch_a_worker() {
+    let f = Test::new("claude", NATIVE);
+    let helper = fs::read_to_string(&f.helper)
+        .unwrap()
+        .replace("auto=false", "auto=true");
+    file(&f.helper, &helper, 0o700);
+    f.wait_for_turns();
+    for path in ["frames", "replies", "acks"] {
+        assert!(!f.dir.join(path).exists());
     }
 }
 

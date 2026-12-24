@@ -5,6 +5,10 @@ layer: application
 language: rust
 
 tasks:
+  format:
+    command: "cargo fmt"
+    options:
+      cache: false
   check:
     command: "cargo check --locked --all-targets"
     options:

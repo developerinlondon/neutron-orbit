@@ -20,6 +20,7 @@ const MAX_REQUEST: u64 = 1 << 20;
 const MAX_RESPONSE: u64 = 4 << 20;
 const NORMAL: &[&str] = &[
     "whoami",
+    "orbit_workers",
     "ask_core",
     "peg",
     "directory",
@@ -139,6 +140,8 @@ impl Profile {
             return Err(peg::Failure::from_response(&result).into());
         }
         let valid = match name {
+            "orbit_workers" => matches!((result["limit"].as_u64(),result["ceiling"].as_u64()),
+                (Some(n @ 1..=8), Some(max @ 1..=8)) if n<=max),
             "peg" => peg::valid_response(&result),
             "ask_core" => {
                 result.as_object().is_some_and(|fields| fields.len() == 1)
@@ -240,6 +243,9 @@ fn definition(name: &str, message: Option<&str>) -> Value {
         return peg::definition();
     }
     let description = match name {
+        "orbit_workers" => {
+            "Read this agent's parallel conversation limit, or set limit within the owner's ceiling. Only change it on the owner's instruction."
+        }
         "whoami" => {
             "Get your verified name and NeutronID for this harness, including in a new chat."
         }
@@ -265,6 +271,7 @@ fn definition(name: &str, message: Option<&str>) -> Value {
         _ => unreachable!(),
     };
     let mut fields = match name {
+        "orbit_workers" => json!({"limit":{"type":"integer","minimum":1,"maximum":8}}),
         "ask_core" => json!({"question":{"type":"string","minLength":1,"maxLength":1600}}),
         "inbox" => json!({
             "limit":{"type":"integer","minimum":1,"maximum":100,"default":50},
@@ -631,7 +638,7 @@ impl Incoming {
         self.profile.model.as_deref()
     }
 
-    pub(crate) fn read(host: &str, did: &str, event: &Value) -> Result<(Self, Value)> {
+    pub(crate) fn read(host: &str, did: &str, event: &Value) -> Result<Option<(Self, Value)>> {
         Self::read_bound(profile(host, None)?, did, event)
     }
 
@@ -639,7 +646,11 @@ impl Incoming {
         self.profile.unchanged()
     }
 
-    pub(crate) fn read_bound(profile: Profile, did: &str, event: &Value) -> Result<(Self, Value)> {
+    pub(crate) fn read_bound(
+        profile: Profile,
+        did: &str,
+        event: &Value,
+    ) -> Result<Option<(Self, Value)>> {
         ensure!(profile.did == did, "wrong local identity");
         ensure!(
             profile.execution != crate::routes::Execution::Manual,
@@ -659,17 +670,30 @@ impl Incoming {
         })?;
         bridge.may_answer &= profile.execution == crate::routes::Execution::Reply;
         let data = content(&result["message"], did, sender, thread, bridge.may_answer)?;
-        Ok((Self { profile, bridge }, data))
+        if result["message"]["automatic_reply"] == true || result["automatic_reply"] == true {
+            return Ok(None);
+        }
+        Ok(Some((Self { profile, bridge }, data)))
     }
 
-    pub(crate) fn reply(mut self, body: &str) -> Result<()> {
+    pub(crate) fn reply(mut self, body: &str, review: bool) -> Result<()> {
         if !self.bridge.may_answer {
             // A successful read of an automated answer never starts a reply loop.
             return Ok(());
         }
         let args = json!({"id":self.bridge.message,"body":body});
-        self.bridge
-            .tools("reply", &args, |name, args| self.profile.call(name, args))?;
+        self.bridge.tools("reply", &args, |name, args| {
+            let mut args = args.clone();
+            if review {
+                args["kind"] = json!("approval");
+            }
+            self.profile.call(name, &args)
+        })?;
+        if !review {
+            let ack = json!({"id":self.bridge.message});
+            self.bridge
+                .tools("ack", &ack, |name, args| self.profile.call(name, args))?;
+        }
         Ok(())
     }
 }
@@ -858,6 +882,7 @@ mod tests {
         for request in [
             override_host,
             tool("peg", json!({"action":"projects"})),
+            tool("orbit_workers", json!({"limit":3})),
             tool("ask_core", json!({"question":"What is Orbit?"})),
             tool("directory", json!({})),
             tool("inbox", json!({})),

@@ -169,22 +169,24 @@ pub(super) fn wake(
     event: &Value,
     session: Option<&str>,
     deadline: Instant,
-) -> Result<Job> {
+) -> Result<Option<Job>> {
     let settings = settings()?;
     let id = session.map_or_else(|| Uuid::now_v7().to_string(), String::from);
     crate::validate("muse", &id)?;
     let mut cmd = command(&settings, scope, event, &id)?;
-    let (incoming, data) = crate::mcp::Incoming::read("muse", scope.did, event)?;
+    let Some((incoming, data)) = crate::mcp::Incoming::read("muse", scope.did, event)? else {
+        return Ok(None);
+    };
     cmd.stdin(message_input(&settings.dir, &data)?);
     let worker = Process::spawn(&mut cmd)?;
     let command = accepted(&worker.next(deadline)?, &id)?;
     settings.check()?;
-    Ok(Job {
+    Ok(Some(Job {
         worker,
         session: id,
         incoming,
         turn: super::Turn::Muse(Turn { command, settings }),
-    })
+    }))
 }
 
 fn terminal(frame: &Value, session: &str, command: &str) -> Result<Option<Intent>> {

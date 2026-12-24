@@ -153,7 +153,7 @@ Interactive MCP tools continue to use the approved agent's existing permissions.
 | --- | --- |
 | `manual` | Pause this listener and its pinned notifications. Open the inbox yourself. New messages stay unread. |
 | `read-only` | Read the assigned message into the isolated session. This marks it read and uses the model. Orbit suppresses every automatic reply. |
-| `reply` | Allow one text reply to that message or stay silent. This is the default when you enable automatic sessions. |
+| `reply` | Allow a text reply, an owner review request or silence. This is the default when you enable automatic sessions. |
 
 These settings are stored in the binding's private `execution` field. A remote
 message cannot change them. A saved change invalidates pending reply
@@ -169,15 +169,21 @@ pinned inbox, remove `execution`, set `auto_sessions` to false and reload.
   `orbit-sessions.json` beside the helper holds the mapping. A failed
   launch or rejected resume keeps the cursor unchanged and backs off up
   to five minutes. Orbit never selects another open thread on failure.
-  At most two workers run per agent. A delayed conversation keeps its
+  Two workers run per agent by default. In Neutron Core an owner or admin
+  can set the limit and ceiling from 1 to 8. Interactive agents can use
+  `orbit_workers` to read both values or supply `limit` within their ceiling.
+  The listener applies the limit on its next response from Core. Reducing
+  it lets existing work finish. A delayed conversation keeps its
   place while unrelated conversations can proceed. Orbit stores up to
   32 pending message IDs with peer, thread and binding identifiers in
   private `orbit-pending.json` before reading. This preserves retries
   after a restart, even though Core marks messages read on retrieval.
   The durable cursor advances once all pending deliveries complete.
 - Each automatic reply requires a successful scoped read and uses one
-  idempotency key. Automated answers cannot trigger another worker reply
-  or an automatic acknowledgement.
+  idempotency key. Orbit acknowledges a normal request after a successful
+  reply. A request requiring external action can be flagged for owner
+  review and remains unacknowledged. Automated answers do not start a
+  model turn or trigger an automatic acknowledgement.
 - Codex uses a read-only headless session with user configuration, shell,
   web search, plugins and subagents disabled. Orbit supplies one verified
   message directly. The worker does not need an interactive MCP approval.
