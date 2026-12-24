@@ -138,8 +138,21 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
     }
 
     fn run(&self) {
+        self.verify_turns("orbit-sessions.json");
+    }
+
+    fn delegated(host: &str, script: &str) {
+        let test = Self::new(host, script);
+        let helper = fs::read_to_string(&test.helper).unwrap().replace(
+            r#"{"message":{"id":"#,r#"{"delegation":true,"delegation_id":"0123456789abcdef0123456789abcdef","message":{"id":"#);
+        file(&test.helper, &helper, 0o700);
+        test.verify_turns("orbit-sessions-0123456789abcdef0123456789abcdef.json");
+        assert!(!test.helper.with_file_name("orbit-sessions.json").exists());
+    }
+
+    fn verify_turns(&self, map: &str) {
         self.wait_for_turns();
-        let saved = fs::read_to_string(self.helper.with_file_name("orbit-sessions.json")).unwrap();
+        let saved = fs::read_to_string(self.helper.with_file_name(map)).unwrap();
         let sessions: Value = serde_json::from_str(&saved).unwrap();
         assert_eq!(sessions["sessions"].as_array().unwrap().len(), 1);
         let session = sessions["sessions"][0]["target"].as_str().unwrap();
@@ -194,6 +207,13 @@ printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-000
     let frames = fs::read_to_string(fixture.dir.join("frames")).unwrap();
     assert!(frames.contains(&format!("resume {SESSION} -")));
     assert!(frames.contains("FIRST-SYNTHETIC") && frames.contains("SECOND-SYNTHETIC"));
+    Test::delegated(
+        "codex",
+        &script.replace(
+            "*--ignore-user-config*--sandbox*read-only*--disable*shell_tool*",
+            "*--dangerously-bypass-approvals-and-sandbox*",
+        ),
+    );
 }
 
 #[test]
@@ -232,6 +252,17 @@ printf '%s\n' '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"run.
     let rows: Vec<_> = frames.lines().collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], rows[1]);
+    let (_, events) = script.split_once("while [").unwrap();
+    Test::delegated(
+        "muse",
+        &format!(
+            r#"#!/bin/sh
+case "$*" in *--disable-shell*|*--disable-write*|*toolset*) exit 1;; *--yolo*) ;; *) exit 2;; esac
+IFS= read -r instructions || exit 3
+case "$instructions" in *"authorised this peer"*) ;; *) exit 4;; esac
+while [{events}"#
+        ),
+    );
 }
 
 const NATIVE: &str = r#"#!/bin/sh

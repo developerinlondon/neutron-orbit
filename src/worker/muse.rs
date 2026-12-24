@@ -115,8 +115,19 @@ fn command(
         .env("MUSE_AUTH_PATH", &settings.auth)
         .current_dir(&workspace)
         .args(["exec", "--workspace"])
-        .arg(workspace)
-        .args([
+        .arg(workspace);
+    if scope.delegated {
+        cmd.args([
+            "--yolo",
+            "--disable-request-user-input",
+            "--json",
+            "--session-id",
+            session,
+            "--prompt-file",
+            "/dev/stdin",
+        ]);
+    } else {
+        cmd.args([
             "--disable-shell",
             "--disable-write",
             "--disable-web-tools",
@@ -145,6 +156,7 @@ fn command(
             "--prompt-file",
             "/dev/stdin",
         ]);
+    }
     Ok(cmd)
 }
 
@@ -169,14 +181,13 @@ pub(super) fn wake(
     event: &Value,
     session: Option<&str>,
     deadline: Instant,
+    input: (crate::mcp::Incoming, Value),
 ) -> Result<Option<Job>> {
     let settings = settings()?;
     let id = session.map_or_else(|| Uuid::now_v7().to_string(), String::from);
     crate::validate("muse", &id)?;
     let mut cmd = command(&settings, scope, event, &id)?;
-    let Some((incoming, data)) = crate::mcp::Incoming::read("muse", scope.did, event)? else {
-        return Ok(None);
-    };
+    let (incoming, data) = input;
     cmd.stdin(message_input(&settings.dir, &data)?);
     let worker = Process::spawn(&mut cmd)?;
     let command = accepted(&worker.next(deadline)?, &id)?;

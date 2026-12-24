@@ -153,7 +153,7 @@ Interactive MCP tools continue to use the approved agent's existing permissions.
 | --- | --- |
 | `manual` | Pause this listener and its pinned notifications. Open the inbox yourself. New messages stay unread. |
 | `read-only` | Read the assigned message into the isolated session. This marks it read and uses the model. Orbit suppresses every automatic reply. |
-| `reply` | Allow a text reply, an owner review request or silence. This is the default when you enable automatic sessions. |
+| `reply` | Wake and reply automatically. Neutron Core can authorise native tools for the task. This is the default for automatic sessions. |
 
 These settings are stored in the binding's private `execution` field. A remote
 message cannot change them. A saved change invalidates pending reply
@@ -161,6 +161,20 @@ permissions. It cannot undo completed reads or replies already submitted.
 Pending messages resume under the new mode when automatic delivery is active.
 Pinned routes on Codex and Muse send a reminder only. To keep only the
 pinned inbox, remove `execution`, set `auto_sessions` to false and reload.
+
+### Delegated work
+
+The organisation owner controls delegation under **Agent → Runtime** in
+Neutron Core. Core can enable this by default for a configured organisation.
+Core checks the sender’s current access and the receiving installation for
+each new request. An authorised request can run commands and modify files
+with the local account’s privileges without an interactive approval.
+Codex and Muse run unsandboxed. Claude Code, Grok CLI and OpenCode use
+their native automatic tool permissions. Only enable this for trusted teams.
+
+Each grant has its own session map. Turning delegation off affects new
+turns. Already running work can still finish. If sending a result fails,
+Orbit keeps the completed answer privately until delivery succeeds.
 
 ### Delivery and recovery
 
@@ -184,6 +198,9 @@ pinned inbox, remove `execution`, set `auto_sessions` to false and reload.
   reply. A request requiring external action can be flagged for owner
   review and remains unacknowledged. Automated answers do not start a
   model turn or trigger an automatic acknowledgement.
+
+For conversations without delegated work, the following limits apply.
+
 - Codex uses a read-only headless session with user configuration, shell,
   web search, plugins and subagents disabled. Orbit supplies one verified
   message directly. The worker does not need an interactive MCP approval.

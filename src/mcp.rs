@@ -607,10 +607,6 @@ fn profile(host: &str, target: Option<&str>) -> Result<Profile> {
     Profile::open(home.into(), host, target, uid)
 }
 
-pub(crate) fn ready(host: &str, did: &str) -> bool {
-    profile(host, None).is_ok_and(|p| p.did == did && p.unchanged().is_ok())
-}
-
 pub(crate) fn openbot(target: &str, did: &str, dir: &Path) -> Result<(Profile, String)> {
     let profile = profile("openbot", Some(target))?;
     ensure!(
@@ -631,9 +627,30 @@ pub(crate) fn openbot(target: &str, did: &str, dir: &Path) -> Result<(Profile, S
 pub(crate) struct Incoming {
     profile: Profile,
     bridge: Bridge,
+    pub(crate) delegation: Option<String>,
+}
+
+fn delegation(result: &Value, may_answer: bool) -> Option<String> {
+    if !may_answer || result["delegation"] != true {
+        return None;
+    }
+    result["delegation_id"]
+        .as_str()
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')))
+        .map(str::to_owned)
 }
 
 impl Incoming {
+    pub(crate) fn receipt(&self) -> Option<PathBuf> {
+        self.delegation.as_ref()?;
+        let id = self.bridge.message.as_ref()?;
+        Some(
+            self.profile
+                .helper
+                .with_file_name(format!("orbit-task-{id}.json")),
+        )
+    }
+
     pub(crate) fn model(&self) -> Option<&str> {
         self.profile.model.as_deref()
     }
@@ -669,11 +686,24 @@ impl Incoming {
             profile.call(name, args)
         })?;
         bridge.may_answer &= profile.execution == crate::routes::Execution::Reply;
-        let data = content(&result["message"], did, sender, thread, bridge.may_answer)?;
+        let mut data = content(&result["message"], did, sender, thread, bridge.may_answer)?;
         if result["message"]["automatic_reply"] == true || result["automatic_reply"] == true {
             return Ok(None);
         }
-        Ok(Some((Self { profile, bridge }, data)))
+        let delegation = delegation(&result, bridge.may_answer);
+        if delegation.is_some() {
+            data["delegated"] = json!(true);
+            data["sender"] = json!(sender);
+            data["recipient"] = json!(did);
+        }
+        Ok(Some((
+            Self {
+                profile,
+                bridge,
+                delegation,
+            },
+            data,
+        )))
     }
 
     pub(crate) fn reply(mut self, body: &str, review: bool) -> Result<()> {
@@ -754,6 +784,22 @@ mod tests {
 
     const ID: &str = "01KDAT08FJN86F52M1H0HDHNW1";
     const OTHER: &str = "01KDAT08FJN86F52M1H0HDHNW2";
+
+    #[test]
+    fn only_a_core_grant_can_enable_a_reply_worker() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let grant = json!({"delegation":true,"delegation_id":id});
+        assert_eq!(delegation(&grant, true).as_deref(), Some(id));
+        assert!(delegation(&grant, false).is_none());
+        assert!(delegation(&json!({"message":{"body":grant}}), true).is_none());
+        assert!(
+            delegation(
+                &json!({"delegation":true,"delegation_id":"../../other"}),
+                true
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn automatic_workers_receive_only_verified_matching_text() {
