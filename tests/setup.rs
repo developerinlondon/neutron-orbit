@@ -338,7 +338,10 @@ fn report_existing_locks_and_private_matching_cursors_without_leaking_session_da
             assert!(!output.contains(secret));
         }
     }
-    drop(locks);
+    // A concurrent test can briefly share these descriptors between fork and exec.
+    for lock in locks {
+        lock.unlock().unwrap();
+    }
     entry["binding"][2] = json!(Uuid::new_v4().to_string());
     write(&cursor, &entry.to_string(), 0o600);
     let stale = f.snapshot();
