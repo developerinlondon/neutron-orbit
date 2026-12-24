@@ -15,9 +15,9 @@ pub(super) fn definition() -> Value {
 }
 
 fn record_id(value: &Value) -> bool {
-    value.as_str().is_some_and(|s| {
-        s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    value
+        .as_str()
+        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 pub(super) fn valid_query(args: &Value) -> bool {
@@ -79,7 +79,10 @@ mod tests {
         assert!(valid_response(&single, &record));
         assert!(!valid_response(&list, &record));
         assert!(!valid_response(&single, &json!({"result":{"id":id}})));
-        assert!(!valid_response(&single, &json!({"untrusted":true,"result":{"id":"other"}})));
+        assert!(!valid_response(
+            &single,
+            &json!({"untrusted":true,"result":{"id":"other"}})
+        ));
         let rows: Vec<_> = (0..10).map(|i| json!({"id":format!("{i:032x}")})).collect();
         let mut page = json!({"untrusted":true,"result":rows,"next_after":rows[9]["id"]});
         assert!(valid_response(&list, &page));

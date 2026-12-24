@@ -27,8 +27,7 @@ fn automatic_workers_receive_only_verified_matching_text() {
         "sender":{"verified":true,"did":"did:key:zSender","owner_did":"private"},
         "subject":"Test","body":{"content":"hi","trust":"untrusted_data"},
         "parts":[{"url":"private"}]});
-    let read =
-        |message: &Value| content(message, "did:key:zAgent", "did:key:zSender", ID, false);
+    let read = |message: &Value| content(message, "did:key:zAgent", "did:key:zSender", ID, false);
     assert_eq!(
         read(&message).unwrap(),
         json!({"may_reply":false,"untrusted_data":{"subject":"Test","text":"hi"}})
