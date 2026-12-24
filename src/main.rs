@@ -20,8 +20,9 @@ const USAGE: &str = "Usage: orbit status [--json]
        orbit --version
        orbit <recipient-did|--test-session> <host> <target>
        orbit watch <recipient-did> <host> <target> <absolute-helper-path>
-       orbit setup <host> <target> <absolute-helper-path> [--auto-sessions [--model provider/model] [--execution MODE]]
-       orbit setup openbot <agent-id> <absolute-helper-path> --openbot-grant <name> --accept-native-tools --execution MODE
+       orbit setup <host> <target> <absolute-helper-path> [--auto-sessions [--model provider/model] [--execution MODE]] [--run-as user|sudo|root]
+       orbit setup openbot <agent-id> <absolute-helper-path> --openbot-grant <name> --accept-native-tools --execution MODE [--run-as user|sudo|root]
+       orbit run-as [user|sudo|root] (Linux, all agents in this account)
        orbit policy <host> <manual|read-only|reply>
        orbit policy openbot <agent-id> <manual|read-only|reply>
        orbit mcp <codex|muse|claude|grok|opencode>
@@ -188,7 +189,22 @@ fn main() -> Result<()> {
     {
         return mcp::serve(host, None);
     }
-    if let [mode, host, target, rest @ ..] = args.as_slice()
+    if let [mode, rest @ ..] = args.as_slice()
+        && mode == "run-as"
+    {
+        return match rest {
+            [] => setup::run_as(None),
+            [value] => setup::run_as(Some(value)),
+            _ => bail!(USAGE),
+        };
+    }
+    let (args, run_as) = match args.as_slice() {
+        [rest @ .., flag, value] if rest.len() >= 4 && rest[0] == "setup" && flag == "--run-as" => {
+            (rest, Some(value.as_str()))
+        }
+        args => (args, None),
+    };
+    if let [mode, host, target, rest @ ..] = args
         && host == "openbot"
     {
         return match (mode.as_str(), rest) {
@@ -203,21 +219,24 @@ fn main() -> Result<()> {
                     host,
                     target,
                     helper.as_ref(),
-                    true,
-                    None,
-                    Some(execution),
-                    Some(grant),
+                    setup::Options {
+                        auto: true,
+                        model: None,
+                        execution: Some(execution),
+                        grant: Some(grant),
+                        run_as,
+                    },
                 )
             }
             _ => bail!(USAGE),
         };
     }
-    if let [mode, host, execution] = args.as_slice()
+    if let [mode, host, execution] = args
         && mode == "policy"
     {
         return setup::policy(host, None, execution);
     }
-    if let [mode, host, target, helper, options @ ..] = args.as_slice()
+    if let [mode, host, target, helper, options @ ..] = args
         && mode == "setup"
     {
         let (options, execution) = match options {
@@ -234,9 +253,20 @@ fn main() -> Result<()> {
             }
             _ => bail!(USAGE),
         };
-        return setup::run(host, target, helper.as_ref(), auto, model, execution, None);
+        return setup::run(
+            host,
+            target,
+            helper.as_ref(),
+            setup::Options {
+                auto,
+                model,
+                execution,
+                grant: None,
+                run_as,
+            },
+        );
     }
-    if let [mode, did, host, target, helper] = args.as_slice()
+    if let [mode, did, host, target, helper] = args
         && mode == "watch"
     {
         validate(host, target)?;
@@ -249,7 +279,7 @@ fn main() -> Result<()> {
             &Default::default(),
         );
     }
-    let [binding, host, session] = args.as_slice() else {
+    let [binding, host, session] = args else {
         bail!(USAGE);
     };
     let notice = if binding == "--test-session" {

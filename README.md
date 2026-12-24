@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.16](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.16)
+[Release v0.1.17](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.17)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.16
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.17
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -76,6 +76,29 @@ or a LaunchAgent on macOS. The Mac agent starts when you log in and restarts
 if it exits. To check it, run `launchctl print gui/$(id -u)/ai.neutroncore.orbit`
 and look for the running state. Repeating setup preserves the machine ID and
 other agents. A conflicting identity or session requires local review.
+
+### Choose the Linux account and privileges
+
+Append `--run-as user`, `--run-as sudo` or `--run-as root` to the setup
+command. All agents in this account share the listener and its privileges.
+Repeating setup without a choice preserves the existing unit.
+
+| Mode | Linux service |
+| --- | --- |
+| `user` | Default for a regular account. Blocks elevation through sudo and other setuid programs. |
+| `sudo` | Same regular account. Sudo follows the machine’s existing policy, including password requirements. |
+| `root` | Runs the listener and its workers as root. Requires a root login with its own systemd user manager, binary, approved helpers and profile under `/root`. |
+
+Use `orbit run-as` to inspect the installed configuration. To change it later,
+run `orbit run-as user` or `orbit run-as sudo` when workers are idle. A change
+restarts the listener and keeps the machine ID and bindings. Managed and custom
+units use their administrator’s configuration instead.
+
+To switch accounts, stop the old listener in the old login with
+`systemctl --user disable --now neutron-orbit.service`. Install Orbit and
+connect the intended identities in the destination login. Choose `--run-as root`
+explicitly for the first root setup. Keep each account’s files separate.
+On macOS, Orbit continues to use the signed-in user’s LaunchAgent.
 
 ### Receive messages even after closing the terminal
 

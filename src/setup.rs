@@ -6,6 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use uuid::Uuid;
+mod access;
 
 const UNIT: &str = "neutron-orbit.service";
 const LABEL: &str = "ai.neutroncore.orbit";
@@ -150,9 +151,15 @@ fn machine(previous: Option<&str>, binding: Value) -> Result<Option<String>> {
     )))
 }
 
-fn systemd_unit() -> String {
+fn systemd_unit(mode: &str) -> String {
+    let nnp = if mode == "sudo" { "no" } else { "yes" };
+    let marker = if mode == "root" {
+        "# Orbit root profile\n"
+    } else {
+        ""
+    };
     format!(
-        "[Unit]
+        "{marker}[Unit]
 Description=Neutron Orbit inbox listener
 ConditionPathExists=%h/.config/neutron-orbit/machine.json
 
@@ -162,7 +169,7 @@ Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bi
 {EXEC}
 Restart=on-failure
 RestartSec=30
-NoNewPrivileges=yes
+NoNewPrivileges={nnp}
 UMask=0077
 
 [Install]
@@ -202,14 +209,19 @@ fn service(home: &Path) -> Result<(std::path::PathBuf, String)> {
             launch_agent(home.to_str().context("invalid home")?),
         )
     } else {
-        (home.join(".config/systemd/user").join(UNIT), systemd_unit())
+        (
+            home.join(".config/systemd/user").join(UNIT),
+            systemd_unit("user"),
+        )
     })
 }
 
 pub(crate) fn user_service(home: &Path) -> Result<bool> {
     let (path, contents) = service(home)?;
     // Managed and custom services own their own update process.
-    Ok(read(&path, false)?.as_ref() == Some(&contents))
+    let current = read(&path, false)?;
+    Ok(current.as_ref() == Some(&contents)
+        || (cfg!(target_os = "linux") && current.as_deref().and_then(access::mode).is_some()))
 }
 
 fn command(program: &str, args: &[&str], probe: bool) -> Result<bool> {
@@ -329,21 +341,28 @@ pub fn policy(host: &str, target: Option<&str>, execution: &str) -> Result<()> {
         row["execution"] = json!(execution);
         crate::machine::validate_config(&config)?;
         let text = format!("{}\n", serde_json::to_string_pretty(&config)?);
-        apply(base, &path, Some(&old), Some(&text))?;
+        apply(base, &path, Some(&old), Some(&text), None)?;
     }
     println!("Orbit execution for {host} is {execution}.");
     Ok(())
 }
 
-pub fn run(
-    host: &str,
-    target: &str,
-    helper: &Path,
-    auto: bool,
-    model: Option<&str>,
-    execution: Option<&str>,
-    grant: Option<&str>,
-) -> Result<()> {
+pub struct Options<'a> {
+    pub auto: bool,
+    pub model: Option<&'a str>,
+    pub execution: Option<&'a str>,
+    pub grant: Option<&'a str>,
+    pub run_as: Option<&'a str>,
+}
+
+pub fn run(host: &str, target: &str, helper: &Path, options: Options<'_>) -> Result<()> {
+    let Options {
+        auto,
+        model,
+        execution,
+        grant,
+        run_as,
+    } = options;
     ensure!(
         !auto || crate::machine::cli(host) || host == "openbot",
         "unsupported automatic listener"
@@ -373,6 +392,7 @@ pub fn run(
         binary.is_file() && binary.metadata()?.permissions().mode() & 0o111 != 0,
         "install neutron-orbit at ~/.local/bin/neutron-orbit first"
     );
+    access::check(base, run_as, Some(helper))?;
     if host == "openbot" {
         crate::mcp::check_helper(base, helper)
             .context("use a private executable helper under HOME")?;
@@ -415,16 +435,60 @@ pub fn run(
     let path = dir.join("machine.json");
     let old = read(&path, true)?;
     let update = machine(old.as_deref(), binding)?;
-    apply(base, &path, old.as_deref(), update.as_deref())?;
+    apply(base, &path, old.as_deref(), update.as_deref(), run_as)?;
     short_name(&binary);
     println!("Orbit configured for {did} on {host}.");
     Ok(())
 }
 
-fn apply(base: &Path, path: &Path, old: Option<&str>, update: Option<&str>) -> Result<()> {
+pub fn run_as(choice: Option<&str>) -> Result<()> {
+    ensure!(
+        cfg!(target_os = "linux"),
+        "run-as is available only on Linux"
+    );
+    let home = std::env::var("HOME")?;
+    let base = Path::new(&home);
+    ensure!(base.is_absolute(), "invalid home");
+    let dir = base.join(".config/neutron-orbit");
+    let guard = File::open(&dir).context("run orbit setup first")?;
+    guard.try_lock().context("another Orbit setup is running")?;
+    let path = dir.join("machine.json");
+    let old = read(&path, true)?.context("run orbit setup first")?;
+    let (unit, _) = service(base)?;
+    let current = read(&unit, false)?.context("run orbit setup first")?;
+    if choice.is_some() {
+        access::check(base, choice, None)?;
+        crate::machine::validate_config(&serde_json::from_str(&old)?)?;
+        apply(base, &path, Some(&old), None, choice)?;
+    }
+    let installed = if choice.is_some() {
+        read(&unit, false)?.context("missing listener unit")?
+    } else {
+        current
+    };
+    println!("{}", access::describe(&installed)?);
+    Ok(())
+}
+
+fn apply(
+    base: &Path,
+    path: &Path,
+    old: Option<&str>,
+    update: Option<&str>,
+    choice: Option<&str>,
+) -> Result<()> {
     let mac = cfg!(target_os = "macos");
-    let (unit, contents) = service(base)?;
+    let (unit, mut contents) = service(base)?;
     let existing = read(&unit, false)?;
+    if let Some(mode) = choice {
+        ensure!(
+            existing
+                .as_deref()
+                .is_none_or(|text| access::mode(text).is_some()),
+            "managed or custom service. Change privileges through its administrator"
+        );
+        contents = systemd_unit(mode);
+    }
     let mut managed = false;
     if let Some(text) = &existing {
         ensure!(
@@ -454,7 +518,18 @@ fn apply(base: &Path, path: &Path, old: Option<&str>, update: Option<&str>) -> R
             .create(unit.parent().context("missing service directory")?)?;
         save(&unit, &contents, None)?;
     }
-    if mac {
+    if let Some(previous) = &existing
+        && choice.is_some()
+        && previous != &contents
+    {
+        save(&unit, &contents, Some(previous))?;
+        if let Err(error) = systemd(true, true) {
+            save(&unit, previous, Some(&contents))
+                .context("could not restore the previous unit")?;
+            systemd(true, true).context("previous unit restored but restart failed")?;
+            return Err(error.context("previous listener mode restored"));
+        }
+    } else if mac {
         launchd(&unit, update.is_some())?;
     } else if !managed {
         systemd(existing.is_none(), update.is_some())?;
