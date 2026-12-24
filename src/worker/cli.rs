@@ -1,5 +1,5 @@
 //! Headless CLI turns use the native transcript, never a foreground chat.
-//! Only Orbit can read the assigned envelope or act on the returned intent.
+//! Only a verified delegation enables native tools. Orbit handles the reply.
 use super::{Intent, Job, Process, Scope, conversation_key, intent, message_input};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -70,30 +70,34 @@ fn workspace(scope: &Scope<'_>, event: &Value) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn claude(cmd: &mut Command, home: &Path) {
-    // Safe mode keeps the native login while dropping personal instructions,
-    // settings and hooks. Reject an init advertising tools or MCP servers too.
+fn claude(cmd: &mut Command, home: &Path, delegated: bool) {
+    // Safe mode skips customisations and hooks while retaining native tools.
     cmd.env("HOME", home)
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-        .args([
-            "--print",
-            "--safe-mode",
-            "--restricted",
-            "--disable-slash-commands",
-            "--no-chrome",
-            "--strict-mcp-config",
+        .args(["--print", "--safe-mode"]);
+    if !delegated {
+        cmd.arg("--restricted");
+    }
+    cmd.args([
+        "--disable-slash-commands",
+        "--no-chrome",
+        "--strict-mcp-config",
+    ]);
+    if delegated {
+        cmd.args(["--permission-mode", "bypassPermissions"]);
+    } else {
+        cmd.args([
             "--tools",
             "",
             "--permission-mode",
             "dontAsk",
             "--max-turns",
             "1",
-            "--verbose",
-            "--output-format",
-            "stream-json",
         ]);
+    }
+    cmd.args(["--verbose", "--output-format", "stream-json"]);
 }
 
 fn location(key: &str, default: PathBuf) -> PathBuf {
@@ -102,22 +106,67 @@ fn location(key: &str, default: PathBuf) -> PathBuf {
         .map_or(default, PathBuf::from)
 }
 
-fn grok(cmd: &mut Command, home: &Path, dir: &Path) -> Result<()> {
+// The private working directory doubles as HOME. Retain native session
+// state across turns, but do not load startup files left by a previous task.
+fn check_workspace_config(dir: &Path, paths: &[&str]) -> Result<()> {
+    for path in paths {
+        let file = dir.join(path);
+        ensure!(
+            !file.is_symlink() && !file.try_exists()?,
+            "unexpected CLI workspace configuration"
+        );
+    }
+    Ok(())
+}
+
+fn grok(cmd: &mut Command, home: &Path, dir: &Path, delegated: bool) -> Result<()> {
     let native = location("GROK_HOME", home.join(".grok"));
     let auth = location("GROK_AUTH_PATH", native.join("auth.json"));
     private_login(&auth, home.metadata()?.uid())?;
-    // Grok treats an empty allowlist as unset. Select one known tool and
-    // remove it along with the otherwise always-on MCP meta-tools.
+    check_workspace_config(
+        dir,
+        &[
+            ".grok/config.toml",
+            ".grok/managed_config.toml",
+            ".grok/requirements.toml",
+            ".grok/hooks",
+            ".grok/lsp.json",
+            ".grok/agents",
+            ".grok/skills",
+            ".grok/plugins",
+            ".grok/rules",
+            ".agents",
+            ".claude",
+            ".claude.json",
+            ".cursor",
+            ".mcp.json",
+            "AGENTS.md",
+            "GROK.md",
+            "CLAUDE.md",
+        ],
+    )?;
     cmd.env("GROK_HOME", dir.join(".grok"))
-        .env("GROK_AUTH_PATH", auth)
-        .args([
-            "--single",
-            "--verbatim",
+        .env("GROK_AUTH_PATH", auth);
+    grok_flags(cmd, delegated);
+    Ok(())
+}
+
+fn grok_flags(cmd: &mut Command, delegated: bool) {
+    cmd.args(["--single", "--verbatim", "--no-memory", "--no-plan"]);
+    if delegated {
+        cmd.args([
+            "--permission-mode",
+            "bypassPermissions",
+            "--sandbox",
+            "disabled",
+        ]);
+    } else {
+        // Grok treats an empty allowlist as unset. Select one known tool and
+        // remove it along with the otherwise always-on MCP meta-tools.
+        cmd.args([
+            "--no-subagents",
             "--permission-mode",
             "dontAsk",
-            "--no-memory",
-            "--no-subagents",
-            "--no-plan",
             "--disable-web-search",
             "--tools",
             "read_file",
@@ -131,19 +180,19 @@ fn grok(cmd: &mut Command, home: &Path, dir: &Path) -> Result<()> {
             "MCPTool",
             "--max-turns",
             "1",
-            "--output-format",
-            "streaming-messages-json",
         ]);
-    Ok(())
+    }
+    cmd.args(["--output-format", "streaming-messages-json"]);
 }
 
-fn opencode(cmd: &mut Command, model: &str) -> Result<()> {
+fn opencode(cmd: &mut Command, model: &str, delegated: bool) -> Result<()> {
     ensure!(crate::machine::valid_model(model), "missing approved model");
     let (provider, _) = model.split_once('/').context("missing provider")?;
+    let permission = if delegated { "allow" } else { "deny" };
     let config = json!({
-        "autoupdate":false, "share":"disabled", "permission":{"*":"deny"},
+        "autoupdate":false, "share":"disabled", "permission":{"*":permission},
         "model":model, "small_model":model, "enabled_providers":[provider],
-        "agent":{"orbit":{"mode":"primary","permission":{"*":"deny"}}}
+        "agent":{"orbit":{"mode":"primary","permission":{"*":permission}}}
     });
     cmd.env("OPENCODE_DISABLE_AUTOUPDATE", "1")
         .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
@@ -154,12 +203,20 @@ fn opencode(cmd: &mut Command, model: &str) -> Result<()> {
         .args([
             "run", "--pure", "--format", "json", "--agent", "orbit", "--model", model,
         ]);
+    if delegated {
+        cmd.arg("--auto");
+    }
     Ok(())
 }
 
 pub(super) enum Turn {
-    Messages,
-    OpenCode(String),
+    Messages {
+        delegated: bool,
+    },
+    OpenCode {
+        delegated: bool,
+        message: Option<String>,
+    },
 }
 
 pub(super) fn wake(
@@ -168,7 +225,9 @@ pub(super) fn wake(
     event: &Value,
     session: Option<&str>,
     deadline: Instant,
+    input: (crate::mcp::Incoming, Value),
 ) -> Result<Option<Job>> {
+    let (incoming, data) = input;
     let home = PathBuf::from(env::var_os("HOME").context("missing home")?);
     let dir = workspace(scope, event)?;
     let mut cmd = Command::new(executable(host)?);
@@ -179,19 +238,33 @@ pub(super) fn wake(
         .env("TOKIO_WORKER_THREADS", "2")
         .current_dir(&dir);
     match host {
-        "claude" => claude(&mut cmd, &home),
-        "grok" => grok(&mut cmd, &home, &dir)?,
+        "claude" => claude(&mut cmd, &home, scope.delegated),
+        "grok" => grok(&mut cmd, &home, &dir, scope.delegated)?,
         "opencode" => {
             let data = location("XDG_DATA_HOME", home.join(".local/share"));
             private_login(&data.join("opencode/auth.json"), home.metadata()?.uid())?;
+            check_workspace_config(&dir, &[".opencode", "AGENTS.md"])?;
+            check_workspace_config(
+                &dir.join(".config/opencode"),
+                &[
+                    "config",
+                    "config.json",
+                    "opencode.json",
+                    "opencode.jsonc",
+                    "AGENTS.md",
+                    "agent",
+                    "agents",
+                    "tool",
+                    "tools",
+                    "plugin",
+                    "plugins",
+                ],
+            )?;
             cmd.env("XDG_DATA_HOME", data)
                 .env("OPENCODE_DB", dir.join("session.db"));
         }
         _ => bail!("unsupported automatic listener"),
     }
-    let Some((incoming, data)) = crate::mcp::Incoming::read(host, scope.did, event)? else {
-        return Ok(None);
-    };
     let mut expected = session.map(str::to_owned);
     match host {
         "claude" | "grok" => {
@@ -205,7 +278,7 @@ pub(super) fn wake(
         }
         "opencode" => {
             let model = incoming.model().context("missing approved model")?;
-            opencode(&mut cmd, model)?;
+            opencode(&mut cmd, model, scope.delegated)?;
             if let Some(id) = session {
                 cmd.args(["--session", id]);
             } else {
@@ -224,7 +297,7 @@ pub(super) fn wake(
         );
         frame = worker.next(deadline)?;
     }
-    let (turn, id) = Turn::start(host, &frame, expected.as_deref())?;
+    let (turn, id) = Turn::start(host, &frame, expected.as_deref(), scope.delegated)?;
     Ok(Some(Job {
         worker,
         incoming,
@@ -234,30 +307,32 @@ pub(super) fn wake(
 }
 
 impl Turn {
-    fn start(host: &str, frame: &Value, expected: Option<&str>) -> Result<(Self, String)> {
+    fn start(
+        host: &str,
+        frame: &Value,
+        expected: Option<&str>,
+        delegated: bool,
+    ) -> Result<(Self, String)> {
         let (turn, key) = if host == "opencode" {
-            let part = &frame["part"];
-            let message = part["messageID"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .context("missing OpenCode message")?;
-            ensure!(
-                frame["type"] == "step_start"
-                    && part["type"] == "step-start"
-                    && part["sessionID"] == frame["sessionID"],
-                "unexpected OpenCode turn"
-            );
-            (Self::OpenCode(message.into()), "sessionID")
+            let message = Some(open_code_step(frame)?);
+            (Self::OpenCode { delegated, message }, "sessionID")
         } else {
+            let capabilities = if delegated {
+                frame["permissionMode"] == "bypassPermissions"
+                    && frame["tools"]
+                        .as_array()
+                        .is_some_and(|tools| !tools.is_empty())
+            } else {
+                frame["permissionMode"] == "dontAsk" && frame["tools"] == json!([])
+            };
             ensure!(
                 frame["type"] == "system"
                     && frame["subtype"] == "init"
-                    && frame["tools"] == json!([])
                     && frame["mcp_servers"] == json!([])
-                    && frame["permissionMode"] == "dontAsk",
+                    && capabilities,
                 "unexpected CLI capabilities"
             );
-            (Self::Messages, "session_id")
+            (Self::Messages { delegated }, "session_id")
         };
         let id = frame[key].as_str().context("missing native session")?;
         validate(host, id)?;
@@ -265,12 +340,22 @@ impl Turn {
         Ok((turn, id.into()))
     }
 
-    fn finish_frame(&self, frame: &Value, id: &str, text: &mut String) -> Result<Option<Intent>> {
+    fn finish_frame(
+        &mut self,
+        frame: &Value,
+        id: &str,
+        text: &mut String,
+    ) -> Result<Option<Intent>> {
         match self {
-            Self::Messages => {
+            Self::Messages { delegated } => {
                 ensure!(frame["session_id"] == id, "unexpected worker session");
                 match frame["type"].as_str() {
                     Some("rate_limit_event") => {}
+                    // Tool output and intermediate assistant prose must never
+                    // become a reply. Only the successful result is parsed.
+                    Some("assistant" | "user" | "tool_progress" | "tool_use_summary")
+                        if *delegated => {}
+                    Some("system") if *delegated && frame["subtype"] != "init" => {}
                     Some("assistant") => {
                         let parts = frame["message"]["content"]
                             .as_array()
@@ -293,15 +378,19 @@ impl Turn {
                     _ => bail!("unexpected CLI event"),
                 }
             }
-            Self::OpenCode(message) => {
+            Self::OpenCode { delegated, message } => {
                 let part = &frame["part"];
+                ensure!(frame["sessionID"] == id, "unexpected OpenCode session");
+                let Some(current) = message.as_deref() else {
+                    *message = Some(open_code_step(frame)?);
+                    return Ok(None);
+                };
                 ensure!(
-                    frame["sessionID"] == id
-                        && part["sessionID"] == id
-                        && part["messageID"] == *message,
+                    part["sessionID"] == id && part["messageID"] == current,
                     "unexpected OpenCode message"
                 );
                 match frame["type"].as_str() {
+                    Some("tool_use") if *delegated && part["type"] == "tool" => {}
                     Some("text") if part["type"] == "text" => {
                         text.push_str(part["text"].as_str().context("missing text")?);
                         ensure!(text.len() <= 65536, "oversized worker result");
@@ -311,6 +400,15 @@ impl Turn {
                     {
                         return Ok(Some(intent(&json!(text))?));
                     }
+                    Some("step_finish")
+                        if *delegated
+                            && part["type"] == "step-finish"
+                            && part["reason"] == "tool-calls" =>
+                    {
+                        // The following model step may have a new message ID.
+                        text.clear();
+                        *message = None;
+                    }
                     _ => bail!("unexpected OpenCode event"),
                 }
             }
@@ -318,7 +416,12 @@ impl Turn {
         Ok(None)
     }
 
-    pub(super) fn finish(self, worker: &mut Process, id: &str, until: Instant) -> Result<Intent> {
+    pub(super) fn finish(
+        mut self,
+        worker: &mut Process,
+        id: &str,
+        until: Instant,
+    ) -> Result<Intent> {
         let mut text = String::new();
         loop {
             let frame = worker.next(until)?;
@@ -330,9 +433,118 @@ impl Turn {
     }
 }
 
+fn open_code_step(frame: &Value) -> Result<String> {
+    let part = &frame["part"];
+    ensure!(
+        frame["type"] == "step_start"
+            && part["type"] == "step-start"
+            && part["sessionID"] == frame["sessionID"],
+        "unexpected OpenCode turn"
+    );
+    part["messageID"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .context("missing OpenCode message")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_delegated_workers_use_native_permissions() {
+        for delegated in [false, true] {
+            let mut cmd = Command::new("claude");
+            claude(&mut cmd, Path::new("/home/test"), delegated);
+            let has = |flag: &str| cmd.get_args().any(|arg| arg == flag);
+            assert!(has("--safe-mode") && has("--strict-mcp-config"));
+            assert_eq!(has("bypassPermissions"), delegated);
+            assert_eq!(has("--restricted"), !delegated);
+            assert_eq!(has("--max-turns"), !delegated);
+
+            let mut cmd = Command::new("grok");
+            grok_flags(&mut cmd, delegated);
+            let has = |flag: &str| cmd.get_args().any(|arg| arg == flag);
+            assert_eq!(has("bypassPermissions"), delegated);
+            assert_eq!(has("--sandbox") && has("disabled"), delegated);
+            assert_eq!(has("--deny"), !delegated);
+            assert_eq!(has("--max-turns"), !delegated);
+
+            let mut cmd = Command::new("opencode");
+            opencode(&mut cmd, "provider/approved", delegated).unwrap();
+            assert_eq!(cmd.get_args().any(|arg| arg == "--auto"), delegated);
+            let raw = cmd
+                .get_envs()
+                .find(|(k, _)| *k == "OPENCODE_CONFIG_CONTENT")
+                .unwrap()
+                .1
+                .unwrap();
+            let config: Value = serde_json::from_str(raw.to_str().unwrap()).unwrap();
+            for entry in [&config, &config["agent"]["orbit"]] {
+                assert_eq!(
+                    entry["permission"]["*"],
+                    if delegated { "allow" } else { "deny" }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn native_tools_never_supply_the_outgoing_reply() {
+        let session = Uuid::new_v4().to_string();
+        let init = json!({
+            "type":"system","subtype":"init","session_id":session,
+            "permissionMode":"bypassPermissions","tools":["bash"],"mcp_servers":[]
+        });
+        for host in ["grok", "claude"] {
+            assert!(Turn::start(host, &init, None, false).is_err());
+            let (mut turn, _) = Turn::start(host, &init, Some(&session), true).unwrap();
+            let mut text = String::new();
+            for (sender, kind) in [("assistant", "tool_use"), ("user", "tool_result")] {
+                let event = json!({"session_id":session,"type":sender,"message":{"content":[
+                    {"type":kind,"content":r#"{"action":"silent"}"#}
+                ]}});
+                assert!(
+                    turn.finish_frame(&event, &session, &mut text)
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(turn.finish_frame(&event, "other", &mut text).is_err());
+            }
+            let result = json!({"session_id":session,"type":"result","subtype":"success",
+                "is_error":false,"result":r#"{"action":"reply","body":"done"}"#});
+            assert!(matches!(turn.finish_frame(&result, &session, &mut text),
+                Ok(Some(Intent::Reply { body })) if body == "done"));
+        }
+    }
+
+    #[test]
+    fn opencode_accepts_a_new_step_only_after_a_delegated_tool_call() {
+        let id = "ses_0123456789abcdefghijklmnop";
+        let frame = |kind: &str, part: &str, msg: &str| {
+            json!({
+                "type":kind,"sessionID":id,"part":{"type":part,"messageID":msg,"sessionID":id}
+            })
+        };
+        let first = frame("step_start", "step-start", "m1");
+        let (mut turn, _) = Turn::start("opencode", &first, None, true).unwrap();
+        let mut text = "intermediate commentary".to_owned();
+        let mut emit = |frame: Value| turn.finish_frame(&frame, id, &mut text);
+        let next = frame("step_start", "step-start", "m2");
+        assert!(emit(next.clone()).is_err());
+        assert!(emit(frame("tool_use", "tool", "m1")).unwrap().is_none());
+        let mut boundary = frame("step_finish", "step-finish", "m1");
+        boundary["part"]["reason"] = json!("tool-calls");
+        assert!(emit(boundary).unwrap().is_none());
+        assert!(emit(next).unwrap().is_none());
+        let mut answer = frame("text", "text", "m2");
+        answer["part"]["text"] = json!(r#"{"action":"silent"}"#);
+        assert!(emit(answer).unwrap().is_none());
+        let mut done = frame("step_finish", "step-finish", "m2");
+        done["part"]["reason"] = json!("stop");
+        assert!(matches!(emit(done), Ok(Some(Intent::Silent {}))));
+    }
 
     #[test]
     fn workers_refuse_different_sessions_tools_and_unverified_terminal_results() {
@@ -341,8 +553,8 @@ mod tests {
             "type":"system","subtype":"init","session_id":session,
             "permissionMode":"dontAsk","tools":[],"mcp_servers":[]
         });
-        let (turn, _) = Turn::start("grok", &init, Some(&session)).unwrap();
-        assert!(Turn::start("grok", &init, Some("other")).is_err());
+        let (mut turn, _) = Turn::start("grok", &init, Some(&session), false).unwrap();
+        assert!(Turn::start("grok", &init, Some("other"), false).is_err());
         for (key, bad) in [
             ("permissionMode", json!("bypassPermissions")),
             ("tools", json!(["shell"])),
@@ -351,11 +563,11 @@ mod tests {
         ] {
             let mut changed = init.clone();
             changed[key] = bad;
-            assert!(Turn::start("claude", &changed, None).is_err());
+            assert!(Turn::start("claude", &changed, None, false).is_err());
         }
         let mut result = json!({"session_id":session,"type":"result","subtype":"success",
             "is_error":false,"result":r#"{"action":"reply","body":"hello"}"#});
-        let finish = |event: &Value| turn.finish_frame(event, &session, &mut String::new());
+        let mut finish = |event: &Value| turn.finish_frame(event, &session, &mut String::new());
         assert!(matches!(finish(&result), Ok(Some(Intent::Reply { .. }))));
         result["is_error"] = json!(true);
         assert!(finish(&result).is_err());
@@ -369,8 +581,8 @@ mod tests {
         let id = "ses_0123456789abcdefghijklmnop";
         let part = json!({"type":"step-start","messageID":"m1","sessionID":id});
         let mut event = json!({"type":"step_start","sessionID":id,"part":part});
-        let (turn, _) = Turn::start("opencode", &event, None).unwrap();
-        assert!(Turn::start("opencode", &event, Some("other")).is_err());
+        let (mut turn, _) = Turn::start("opencode", &event, None, false).unwrap();
+        assert!(Turn::start("opencode", &event, Some("other"), false).is_err());
         assert!(validate("opencode", "ses_../../other").is_err());
         let mut text = r#"{"action":"silent"}"#.to_string();
         event["type"] = json!("step_finish");

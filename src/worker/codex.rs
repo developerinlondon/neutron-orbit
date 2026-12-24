@@ -6,35 +6,34 @@ use std::time::Instant;
 
 fn command(scope: &Scope<'_>, session: Option<&str>) -> Command {
     let mut cmd = Command::new("codex");
-    cmd.current_dir(scope.dir).args([
-        "exec",
-        "--ignore-user-config",
-        "--sandbox",
-        "read-only",
-        "--web-search",
-        "disabled",
-        "--disable",
-        "shell_tool",
-        "--disable",
-        "unified_exec",
-        "--disable",
-        "plugins",
-        "--disable",
-        "apps",
-        "--json",
-        "--skip-git-repo-check",
-    ]);
+    cmd.current_dir(scope.dir).arg("exec");
+    if scope.delegated {
+        cmd.arg("--dangerously-bypass-approvals-and-sandbox");
+    } else {
+        cmd.args([
+            "--ignore-user-config",
+            "--sandbox",
+            "read-only",
+            "--web-search",
+            "disabled",
+            "--disable",
+            "shell_tool",
+            "--disable",
+            "unified_exec",
+            "--disable",
+            "plugins",
+            "--disable",
+            "apps",
+        ]);
+    }
+    cmd.args(["--json", "--skip-git-repo-check"]);
     if let Some(id) = session {
         // --no-subagents is only accepted for fresh exec prompts.
-        cmd.args([
-            "--disable",
-            "multi_agent",
-            "--disable",
-            "multi_agent_v2",
-            "resume",
-            id,
-        ]);
-    } else {
+        if !scope.delegated {
+            cmd.args(["--disable", "multi_agent", "--disable", "multi_agent_v2"]);
+        }
+        cmd.args(["resume", id]);
+    } else if !scope.delegated {
         cmd.args(["--no-subagents", "--no-read-memories"]);
     }
     cmd.arg("-");
@@ -53,13 +52,11 @@ fn start(worker: &Process, deadline: Instant) -> Result<Value> {
 
 pub(super) fn wake(
     scope: &Scope<'_>,
-    event: &Value,
     session: Option<&str>,
     deadline: Instant,
+    input: (crate::mcp::Incoming, Value),
 ) -> Result<Option<Job>> {
-    let Some((incoming, data)) = crate::mcp::Incoming::read("codex", scope.did, event)? else {
-        return Ok(None);
-    };
+    let (incoming, data) = input;
     let worker = Process::spawn(command(scope, session).stdin(message_input(scope.dir, &data)?))?;
     let started = start(&worker, deadline)?;
     let id = started["thread_id"].as_str().unwrap_or_default();
@@ -108,6 +105,7 @@ mod tests {
         let scope = Scope {
             dir: Path::new("/empty"),
             did: "did:key:zExample",
+            delegated: false,
         };
         let target = "39d74411-b5ca-418f-beed-7b340cb774e5";
         let cmd = command(&scope, Some(target));
