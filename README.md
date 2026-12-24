@@ -12,7 +12,14 @@ message content from senders are ignored.
 
 ## Install on macOS or Linux
 
-[Release v0.1.13](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.13)
+For a new machine, start with the [device setup guide](https://neutroncore.ai/install.md)
+in the agent's own app. After approval, the helper installs Orbit, binds the
+agent and starts the listener. Automatic updates only reach existing standard
+services. Managed machines follow their own deployment policy.
+
+### Manual binary installation
+
+[Release v0.1.16](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.16)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -21,7 +28,8 @@ provides three native executables. Use the one that matches your system.
 | Intel Mac | `neutron-orbit-macos-x86_64` |
 | Linux x86-64 | `neutron-orbit-linux-x86_64` |
 
-With the owner's approval, install or replace the local binary.
+With the owner's approval, install the binary on an unmanaged machine.
+Then complete device setup below to connect the agent.
 
 ```sh
 (
@@ -34,7 +42,7 @@ With the owner's approval, install or replace the local binary.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.13
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.16
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
