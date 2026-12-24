@@ -114,6 +114,99 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Fixture {
+    fn invoke(&self, args: &[&str], success: bool) -> String {
+        let out = Command::new(self.bin.join("neutron-orbit"))
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", &self.bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), success, "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn privilege_choice_survives_repeat_setup_and_changes_without_rebinding() {
+    let f = Fixture::new();
+    let helper = f.helper("alpha", "did:web:alpha");
+    f.invoke(
+        &[
+            "setup",
+            "codex",
+            SESSION,
+            helper.to_str().unwrap(),
+            "--run-as",
+            "sudo",
+        ],
+        true,
+    );
+    let initial = f.config();
+    f.setup("codex", SESSION, &helper, true);
+    assert!(f.invoke(&["run-as"], true).ends_with(": sudo\n"));
+    assert!(
+        fs::read_to_string(&f.unit)
+            .unwrap()
+            .contains("NoNewPrivileges=no")
+    );
+    let calls = f.calls().matches("--user restart ").count();
+    f.invoke(&["run-as", "user"], true);
+    f.invoke(&["run-as", "user"], true);
+    assert!(
+        fs::read_to_string(&f.unit)
+            .unwrap()
+            .contains("NoNewPrivileges=yes")
+    );
+    assert_eq!(f.calls().matches("--user restart ").count(), calls + 1);
+    assert_eq!(initial, f.config());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unprivileged_account_cannot_select_root_or_edit_managed_units() {
+    let f = Fixture::new();
+    let helper = f.helper("alpha", "did:web:alpha");
+    for mode in ["root", "invalid"] {
+        f.invoke(
+            &[
+                "setup",
+                "codex",
+                SESSION,
+                helper.to_str().unwrap(),
+                "--run-as",
+                mode,
+            ],
+            false,
+        );
+        assert!(!f.config.exists() && !f.unit.exists());
+    }
+    f.setup("codex", SESSION, &helper, true);
+    assert!(f.invoke(&["run-as"], true).ends_with(": user\n"));
+    f.invoke(&["run-as", "root"], false);
+    let original = fs::read_to_string(&f.unit).unwrap();
+    for prefix in ["# X-Orbit-Managed", "# Local customization"] {
+        let custom = format!("{prefix}\n{original}");
+        fs::write(&f.unit, &custom).unwrap();
+        f.invoke(&["run-as", "sudo"], false);
+        assert_eq!(fs::read_to_string(&f.unit).unwrap(), custom);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_privilege_restart_restores_original_unit() {
+    let f = Fixture::new();
+    f.setup("codex", SESSION, &f.helper("alpha", "did:web:alpha"), true);
+    let original = fs::read(&f.unit).unwrap();
+    fs::write(f.home.join("fail"), "").unwrap();
+    f.invoke(&["run-as", "sudo"], false);
+    assert_eq!(fs::read(&f.unit).unwrap(), original);
+}
+
 #[test]
 fn dedicated_workers_require_consent_and_an_approved_opencode_model() {
     let f = Fixture::new();
