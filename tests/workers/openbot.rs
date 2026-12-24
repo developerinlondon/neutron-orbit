@@ -126,7 +126,7 @@ fn setup_requires_explicit_native_permission_and_policy_names_the_agent() {
 }
 
 #[test]
-fn same_peer_resumes_an_exact_native_task_and_never_automatically_replies_to_a_reply() {
+fn same_peer_resumes_an_exact_native_task_for_a_follow_up() {
     let f = fixture();
     f.run();
     let sent = submitted(&f);

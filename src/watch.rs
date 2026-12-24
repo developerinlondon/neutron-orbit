@@ -174,6 +174,7 @@ pub fn run(
             }
         };
         let id = next_id(&response, did, after.as_deref())?;
+        workers.configure(&response);
         let session = routes.session(&response)?;
         failures = 0;
         if let Some(id) = id {

@@ -168,7 +168,7 @@ pub(super) fn wake(
     event: &Value,
     session: Option<&str>,
     deadline: Instant,
-) -> Result<Job> {
+) -> Result<Option<Job>> {
     let home = PathBuf::from(env::var_os("HOME").context("missing home")?);
     let dir = workspace(scope, event)?;
     let mut cmd = Command::new(executable(host)?);
@@ -189,7 +189,9 @@ pub(super) fn wake(
         }
         _ => bail!("unsupported automatic listener"),
     }
-    let (incoming, data) = crate::mcp::Incoming::read(host, scope.did, event)?;
+    let Some((incoming, data)) = crate::mcp::Incoming::read(host, scope.did, event)? else {
+        return Ok(None);
+    };
     let mut expected = session.map(str::to_owned);
     match host {
         "claude" | "grok" => {
@@ -223,12 +225,12 @@ pub(super) fn wake(
         frame = worker.next(deadline)?;
     }
     let (turn, id) = Turn::start(host, &frame, expected.as_deref())?;
-    Ok(Job {
+    Ok(Some(Job {
         worker,
         incoming,
         session: id,
         turn: super::Turn::Cli(turn),
-    })
+    }))
 }
 
 impl Turn {

@@ -56,8 +56,10 @@ pub(super) fn wake(
     event: &Value,
     session: Option<&str>,
     deadline: Instant,
-) -> Result<Job> {
-    let (incoming, data) = crate::mcp::Incoming::read("codex", scope.did, event)?;
+) -> Result<Option<Job>> {
+    let Some((incoming, data)) = crate::mcp::Incoming::read("codex", scope.did, event)? else {
+        return Ok(None);
+    };
     let worker = Process::spawn(command(scope, session).stdin(message_input(scope.dir, &data)?))?;
     let started = start(&worker, deadline)?;
     let id = started["thread_id"].as_str().unwrap_or_default();
@@ -70,12 +72,12 @@ pub(super) fn wake(
         start(&worker, deadline)?["type"] == "turn.started",
         "Codex did not accept the turn"
     );
-    Ok(Job {
+    Ok(Some(Job {
         worker,
         session: id.to_owned(),
         incoming,
         turn: super::Turn::Codex,
-    })
+    }))
 }
 
 pub(super) fn finish(worker: &mut Process, timeout: Instant) -> Result<Intent> {
