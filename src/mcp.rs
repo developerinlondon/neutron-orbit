@@ -13,7 +13,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const PROTOCOL: &str = "2025-11-25";
 const MAX_REQUEST: u64 = 1 << 20;
@@ -28,9 +28,18 @@ pub(crate) struct Profile {
     uid: u32,
     config: PathBuf,
     machine_stamp: Stamp,
+    binding: Value,
     helper: PathBuf,
     helper_stamp: Stamp,
     did: String,
+}
+
+fn pinned_binding(config: &Value, did: &str) -> Result<Value> {
+    let row = config["agents"]
+        .as_array()
+        .and_then(|agents| agents.iter().find(|row| row["did"] == did))
+        .context("agent removed")?;
+    Ok(json!([config["id"], row]))
 }
 
 impl Profile {
@@ -75,6 +84,7 @@ impl Profile {
             uid,
             config,
             machine_stamp,
+            binding: pinned_binding(&data, &agent.did)?,
             helper: agent.helper,
             helper_stamp,
             did: agent.did,
@@ -85,10 +95,19 @@ impl Profile {
         if let Some(approval) = &self.openbot {
             approval.unchanged(&self.home)?;
         }
+        if check_file(&self.home, &self.config, self.uid, false)? != self.machine_stamp {
+            // machine.json is shared. Revalidate it without adopting a new binding.
+            let data =
+                serde_json::from_slice(&read_private(&self.home, &self.config, MAX_REQUEST)?)?;
+            crate::machine::validate_config(&data)?;
+            ensure!(
+                pinned_binding(&data, &self.did)? == self.binding,
+                "profile changed"
+            );
+        }
         ensure!(
-            check_file(&self.home, &self.config, self.uid, false)? == self.machine_stamp
-                && check_file(&self.home, &self.helper, self.uid, true)? == self.helper_stamp,
-            "profile changed"
+            check_file(&self.home, &self.helper, self.uid, true)? == self.helper_stamp,
+            "helper changed"
         );
         Ok(())
     }
@@ -596,7 +615,7 @@ pub(crate) fn openbot(target: &str, did: &str, dir: &Path) -> Result<(Profile, S
 pub(crate) struct Incoming {
     profile: Profile,
     bridge: Bridge,
-    progress: bool,
+    progress: Option<Duration>,
     pub(crate) delegation: Option<String>,
 }
 
@@ -615,7 +634,12 @@ fn progress_updates(
     elapsed: impl Fn() -> Duration,
     mut notify: impl FnMut(u64) -> Result<()>,
 ) {
-    for minute in [0, 5, 15, 30, 60, 120, 240, 480, 960] {
+    let slots = [0, 5, 15, 30, 60, 120, 240, 480, 960];
+    let age = elapsed().as_secs();
+    let first = slots
+        .partition_point(|minute| minute * 60 <= age)
+        .saturating_sub(1);
+    for &minute in &slots[first..] {
         let delay = Duration::from_secs(minute * 60).saturating_sub(elapsed());
         if !matches!(
             done.recv_timeout(delay),
@@ -679,6 +703,10 @@ impl Incoming {
         if result["message"]["delivery"]["state"] == "acked"
             || result["message"]["automatic_reply"] == true
             || result["automatic_reply"] == true
+            || matches!(
+                result["message"]["task"]["state"].as_str(),
+                Some("completed" | "failed" | "canceled" | "rejected" | "input_required")
+            )
         {
             return Ok(None);
         }
@@ -688,11 +716,19 @@ impl Incoming {
             data["sender"] = json!(sender);
             data["recipient"] = json!(did);
         }
+        let progress =
+            (delegation.is_some() && result["message"]["orbit_progress"] == true).then(|| {
+                let now = UNIX_EPOCH.elapsed().unwrap_or_default();
+                result["message"]["delivery"]["read_at"]
+                    .as_f64()
+                    .and_then(|t| Duration::try_from_secs_f64(t).ok())
+                    .map_or(Duration::ZERO, |start| now.saturating_sub(start))
+            });
         Ok(Some((
             Self {
                 profile,
                 bridge,
-                progress: delegation.is_some() && result["message"]["orbit_progress"] == true,
+                progress,
                 delegation,
             },
             data,
@@ -700,14 +736,14 @@ impl Incoming {
     }
 
     pub(crate) fn with_progress<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
-        if !self.progress {
+        let Some(age) = self.progress else {
             return work();
-        }
+        };
         std::thread::scope(|scope| {
             let (stop, done) = mpsc::channel::<()>();
             let start = Instant::now();
             scope.spawn(move || {
-                progress_updates(done, || start.elapsed(), |m| self.progress_notice(m))
+                progress_updates(done, || age + start.elapsed(), |m| self.progress_notice(m))
             });
             let result = work();
             drop(stop);
@@ -742,6 +778,7 @@ impl Incoming {
             let mut args = args.clone();
             if review {
                 args["kind"] = json!("approval");
+                args["input_required"] = json!(true);
             }
             self.profile.call(name, &args)
         })?;

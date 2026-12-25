@@ -178,7 +178,10 @@ pub(super) fn wake(
         &grant,
         Instant::now() + Duration::from_secs(30),
     )?;
-    let Some((incoming, data)) = mcp::Incoming::read_bound(profile, did, event)? else {
+    let Some(input) = mcp::Incoming::read_bound(profile, did, event)? else {
+        return Ok(None);
+    };
+    let Some((incoming, data)) = super::prepare(input, event, session.as_deref())? else {
         return Ok(None);
     };
     let rows = state["sessions"]
@@ -193,13 +196,22 @@ pub(super) fn wake(
         rows.last_mut().context("missing task")?
     };
     incoming.unchanged()?;
+    // Reconnects poll the existing receipt. Only a scheduled continuation
+    // creates a new native turn on this same task.
+    let request = match data["resume"].as_u64() {
+        Some(attempt) => json!(format!(
+            "{}-{attempt}",
+            event["messageId"].as_str().context("missing message")?
+        )),
+        None => event["messageId"].clone(),
+    };
     submit(
         &mut client,
         &worker,
         Instant::now() + Duration::from_secs(45),
         agent,
         row,
-        &event["messageId"],
+        &request,
         &data,
     )?;
     let receipt = row["receipt"]

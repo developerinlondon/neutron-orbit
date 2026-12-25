@@ -140,6 +140,39 @@ fn same_peer_resumes_an_exact_native_task_for_a_follow_up() {
 }
 
 #[test]
+fn a_deferred_task_resumes_once_with_a_distinct_native_request_id() {
+    let f = fixture();
+    f.enable_delegation();
+    let node = f.dir.join("node");
+    let script = fs::read_to_string(&node)
+        .unwrap()
+        .replace(r#"\"reply\",\"body\":\"hello\""#, r#"\"pending\""#)
+        .replace(
+            r#"\"reply\",\"body\":\"loop\""#,
+            r#"\"complete\",\"body\":\"done\""#,
+        );
+    file(&node, &script, 0o700);
+    let helper = fs::read_to_string(&f.helper)
+        .unwrap()
+        .replace("auto=false; body=SECOND", "auto=true; body=SECOND");
+    file(&f.helper, &helper, 0o700);
+    f.stop_after_deferral();
+    f.wait_for_turns();
+    let sent = submitted(&f);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["name"], "send_task_message");
+    assert_eq!(sent[1]["arguments"]["taskRef"], SESSION);
+    assert_eq!(sent[1]["arguments"]["requestId"], format!("{FIRST}-1"));
+    assert_eq!(
+        fs::read_to_string(f.dir.join("acks"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn restart_polls_an_already_submitted_task_without_sending_the_turn_again() {
     let f = fixture();
     let state = json!({"did":"did:key:zAgent","host":"openbot","openbot_agent":AGENT,"openbot_grant":"first",

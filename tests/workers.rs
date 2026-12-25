@@ -151,14 +151,57 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
 
     fn delegated_fixture(host: &str, script: &str) -> Self {
         let test = Self::new(host, script);
-        let helper = fs::read_to_string(&test.helper).unwrap().replace(
-            r#"{"message":{"id":"#,r#"{"delegation":true,"delegation_id":"0123456789abcdef0123456789abcdef","message":{"id":"#);
-        file(&test.helper, &helper, 0o700);
+        test.enable_delegation();
         test
     }
 
+    fn enable_delegation(&self) {
+        let helper = fs::read_to_string(&self.helper).unwrap().replace(
+            r#"{"message":{"id":"#,r#"{"delegation":true,"delegation_id":"0123456789abcdef0123456789abcdef","message":{"id":"#);
+        file(&self.helper, &helper, 0o700);
+    }
+
+    fn stop_after_deferral(&self) {
+        let mut child = self.launch();
+        let path = self.helper.with_file_name("orbit-pending.json");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut saved = loop {
+            let queue: Value = fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            if queue["events"][0]["resume"]["attempt"] == 1 || Instant::now() >= deadline {
+                break queue;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        };
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert_eq!(saved["events"][0]["resume"]["attempt"], 1);
+        assert_eq!(saved["events"][0]["messageId"], FIRST);
+        assert!(!saved.to_string().contains("SYNTHETIC"));
+        assert!(
+            !self
+                .helper
+                .with_file_name(format!("orbit-task-{FIRST}.json"))
+                .exists()
+        );
+        assert!(!self.dir.join("acks").exists() && !self.dir.join("replies").exists());
+        // Advance the persisted deadline in this isolated test profile.
+        saved["events"][0]["resume"]["at"] = json!(0);
+        file(&path, &saved.to_string(), 0o600);
+    }
+
     fn delegated(host: &str, script: &str) {
-        let test = Self::delegated_fixture(host, script);
+        let pending = script.replace(r#"\"reply\",\"body\":\"hello\""#, r#"\"pending\""#);
+        let test = Self::delegated_fixture(host, &pending);
+        test.stop_after_deferral();
+        file(&test.dir.join("restart"), "", 0o600);
+        file(
+            &test.dir.join(host),
+            &script.replace("reply", "complete"),
+            0o700,
+        );
         test.verify_turns("orbit-sessions-0123456789abcdef0123456789abcdef.json");
         assert_eq!(
             fs::read_to_string(test.dir.join("replies"))
@@ -272,7 +315,7 @@ done
 /bin/rm "$HOME/notified" || exit 4
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"action\":\"reply\",\"body\":\"finished\"}"}}' '{"type":"turn.completed"}'
 "#;
-    let test = Test::delegated_fixture("codex", script);
+    let test = Test::delegated_fixture("codex", &script.replace("reply", "complete"));
     let helper = fs::read_to_string(&test.helper)
         .unwrap()
         .replace(
@@ -402,6 +445,49 @@ for tick in 1 2 3 4 5 6 7 8 9 10; do
 done
 printf '%s\n' '{"type":"result","subtype":"success","session_id":"'"$sid"'","is_error":false,"result":"{\"action\":\"reply\",\"body\":\"hello\"}"}'
 "#;
+
+#[test]
+fn delegated_cli_follow_ups_resume_on_each_native_adapter() {
+    let script = NATIVE
+        .replace("|*--auto\\ *","")
+        .replace("--print*--safe-mode*--restricted*--strict-mcp-config*'--tools  --permission-mode dontAsk'","--print*--safe-mode*--strict-mcp-config*--permission-mode*bypassPermissions")
+        .replace("--single*--no-memory*--no-subagents*--tools*read_file*--disallowed-tools*read_file,search_tool,use_tool,Agent","--single*--no-memory*--permission-mode*bypassPermissions")
+        .replace(r#""tools":[]"#,r#""tools":["Read"]"#)
+        .replace("dontAsk","bypassPermissions")
+        .replace(r#""*":"deny""#,r#""*":"allow""#)
+        .replace("0:*--session","*:*--session");
+    for host in ["claude", "grok", "opencode"] {
+        Test::delegated(host, &script);
+    }
+}
+
+#[test]
+fn losing_delegation_does_not_restart_the_job_or_claim_success() {
+    let script = r#"#!/bin/sh
+echo turn >> "$HOME/frames"
+printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-0000000000df"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"action\":\"reply\",\"body\":\"CI is pending\"}"}}' '{"type":"turn.completed"}'
+"#;
+    let f = Test::delegated_fixture("codex", script);
+    f.stop_after_deferral();
+    let helper = fs::read_to_string(&f.helper)
+        .unwrap()
+        .replace(r#""delegation":true"#, r#""delegation":false"#)
+        .replace("auto=false; body=SECOND", "auto=true; body=SECOND");
+    file(&f.helper, &helper, 0o700);
+    f.wait_for_turns();
+    assert_eq!(
+        fs::read_to_string(f.dir.join("frames"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(!f.dir.join("acks").exists());
+    let reply: Value = serde_json::from_slice(&fs::read(f.dir.join("replies")).unwrap()).unwrap();
+    assert_eq!(reply["input_required"], true);
+    assert_eq!(reply["kind"], "approval");
+    assert_eq!(reply["id"], FIRST);
+}
 
 #[test]
 fn dedicated_harnesses_resume_their_own_tool_free_sessions() {

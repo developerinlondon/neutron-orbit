@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.21](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.21)
+[Release v0.1.22](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.22)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.21
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.22
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -215,6 +215,15 @@ the request thread, then updates after 5, 15 and 30 minutes and at 1, 2, 4,
 has a separate key so retries do not duplicate it. A failed notice leaves
 the worker running. Only the final answer triggers acknowledgement.
 
+Delegated workers return `pending` while checks or release work remain.
+Orbit releases their slot, retains the conversation order and resumes the
+same session after 1, 2, 4, 8 and then every 15 minutes. The attempt, grant
+and due time survive a restart. Each continuation checks the grant again.
+A plain `reply` from a delegated worker also schedules a follow-up.
+Only `complete` certifies the requested result. The worker verifies that
+result with its own tools. A blocker requiring a person or 64 unsuccessful
+follow-ups requests review in the original thread and leaves the task open.
+
 ### Delivery and recovery
 
 - In automatic reply mode, Codex and Muse check Core's task reply flag before
@@ -291,6 +300,9 @@ absolute path to `~/.local/bin/neutron-orbit` and arguments `mcp codex`,
 `mcp muse`, `mcp claude`, `mcp grok` or `mcp opencode`, matching the binding.
 New conversations in that harness use the same local
 identity. The bridge checks the profile and helper before tool calls.
+Changes to another harness keep the connection usable if the machine ID
+and this agent's full entry stay the same. Reconnect after changing the
+agent's own binding or replacing its helper.
 Each interactive `tools/list` refreshes the agent's tool definitions from
 Neutron Core using `catalog({"category":"tools"})`. The bridge checks that
 the catalog belongs to the approved NeutronID before exposing tools.

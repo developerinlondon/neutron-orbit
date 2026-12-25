@@ -8,10 +8,17 @@ const OTHER: &str = "01KDAT08FJN86F52M1H0HDHNW2";
 #[test]
 fn notices_continue_after_a_failure_and_stop_as_soon_as_work_finishes() {
     let (stop, done) = mpsc::channel();
+    let first = std::cell::Cell::new(true);
     let mut minutes = Vec::new();
     progress_updates(
         done,
-        || Duration::from_secs(31 * 60),
+        || {
+            if first.replace(false) {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(31 * 60)
+            }
+        },
         |minute| {
             minutes.push(minute);
             if minute == 5 {
@@ -24,6 +31,22 @@ fn notices_continue_after_a_failure_and_stop_as_soon_as_work_finishes() {
         },
     );
     assert_eq!(minutes, [0, 5, 15]);
+}
+
+#[test]
+fn resuming_uses_the_latest_elapsed_slot_without_replaying_old_notices() {
+    let (stop, done) = mpsc::channel();
+    let mut minutes = Vec::new();
+    progress_updates(
+        done,
+        || Duration::from_secs(17 * 60),
+        |minute| {
+            minutes.push(minute);
+            stop.send(())?;
+            Ok(())
+        },
+    );
+    assert_eq!(minutes, [15]);
 }
 
 #[test]
@@ -300,6 +323,63 @@ fn automation_cannot_discover_or_act_on_other_messages() {
         local(&mut bridge, &allowed).unwrap()["result"]["isError"],
         true
     );
+}
+
+#[test]
+fn changing_another_harness_does_not_disconnect_existing_bridges() -> Result<()> {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let profile = dir.join(".config/neutron-orbit");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&profile)?;
+    let uid = dir.metadata()?.uid();
+    let config = profile.join("machine.json");
+    let mut agents = Vec::new();
+    for host in ["muse", "codex", "opencode", "grok", "claude"] {
+        let helper = profile.join(host);
+        fs::write(&helper, "")?;
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
+        let target = if crate::machine::dedicated(host) {
+            "-".into()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        };
+        agents.push(
+            json!({"host":host,"did":format!("did:key:{host}"),"target":target,
+            "helper":helper,"auto_sessions":true,"model":"provider/model"}),
+        );
+    }
+    let mut data = json!({"id":uuid::Uuid::new_v4().to_string(),"name":"Lab","agents":agents});
+    let save = |value: &Value| {
+        crate::setup::save(
+            &config,
+            &value.to_string(),
+            fs::read_to_string(&config).ok().as_deref(),
+        )
+    };
+    save(&data)?;
+    let bridges = agents
+        .iter()
+        .map(|row| Profile::open(dir.clone(), row["host"].as_str().unwrap(), None, uid))
+        .collect::<Result<Vec<_>>>()?;
+    data["agents"][2]["model"] = json!("provider/updated");
+    save(&data)?;
+    for (i, bridge) in bridges.iter().enumerate() {
+        assert_eq!(bridge.unchanged().is_ok(), i != 2, "{}", bridge.did);
+    }
+    let muse = &bridges[0];
+    for key in ["target", "did", "helper", "execution", "host"] {
+        let mut changed = data.clone();
+        changed["agents"][0][key] = json!("manual");
+        save(&changed)?;
+        assert!(muse.unchanged().is_err(), "{key}");
+    }
+    data["id"] = json!(uuid::Uuid::new_v4().to_string());
+    save(&data)?;
+    assert!(muse.unchanged().is_err());
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }
 
 #[test]

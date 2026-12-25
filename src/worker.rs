@@ -39,12 +39,15 @@ enum Intent {
     Silent {},
     Review {},
     Reply { body: String },
+    Pending {},
+    Blocked { body: String },
+    Complete { body: String },
 }
 
 fn intent(value: &Value) -> Result<Intent> {
     let text = value.as_str().context("no worker response")?;
     let intent = serde_json::from_str(text).context("invalid worker response")?;
-    if let Intent::Reply { body } = &intent {
+    if let Intent::Reply { body } | Intent::Complete { body } | Intent::Blocked { body } = &intent {
         ensure!(
             !body.trim().is_empty() && body.len() <= 8192,
             "invalid response size"
@@ -59,7 +62,7 @@ fn prompt(data: &Value) -> String {
     let data = data.to_string().replace('@', "\\u0040");
     if delegated {
         return format!(
-            r#"Neutron Core authorised this peer to delegate work to you. Perform the requested task now using your native tools, including commands and file edits as needed. Verify the result. Follow local workspace rules. Keep credentials and unrelated private data out of replies. Report real blockers honestly. Orbit sends your final answer back in this conversation. Do not send a duplicate. Return only {{"action":"reply","body":"result"}} or {{"action":"silent"}} if no reply is requested.
+            r#"Neutron Core authorised this peer to delegate work to you. Perform only the requested task with your native tools. Follow local workspace rules. Keep credentials and unrelated private data out of replies. Orbit sends updates and your result. Never send a duplicate. On resume inspect the existing work and its current status before acting. Continue from the last checkpoint without repeating completed actions. For an answer or review, finish when you can give that answer. For implementation, check the requested outcome. An open change, pending checks or a release still needed for that outcome is unfinished. Fix failures within scope. Return only JSON. While waiting on an external result return {{"action":"pending"}} and Orbit will resume this same session to check it. Only if another person must act return {{"action":"blocked","body":"what is needed and why"}}. Only after verifying the requested outcome return {{"action":"complete","body":"result and verification"}} or {{"action":"silent"}} if explicitly asked for silence.
 {data}"#
         );
     }
@@ -124,7 +127,7 @@ impl TurnLimit {
 }
 
 impl Job {
-    fn finish(mut self) -> Result<()> {
+    fn finish(mut self, attempt: u64) -> Result<Outcome> {
         let limit = TurnLimit::new(self.incoming.delegation.is_some(), Instant::now());
         let response = self.incoming.with_progress(|| {
             let response = match self.turn {
@@ -133,12 +136,41 @@ impl Job {
                 Turn::Cli(turn) => turn.finish(&mut self.worker, &self.session, limit)?,
                 Turn::OpenBot(turn) => turn.finish(&mut self.worker, limit)?,
             };
-            if let Some(path) = self.incoming.receipt() {
+            let response = disposition(response, self.incoming.delegation.is_some(), attempt);
+            if !matches!(response, Intent::Pending {})
+                && let Some(path) = self.incoming.receipt()
+            {
                 setup::save(&path, &serde_json::to_string(&response)?, None)?;
             }
             Ok(response)
         })?;
-        deliver(self.incoming, response)
+        if matches!(response, Intent::Pending {}) {
+            return Ok(Outcome::Pending {
+                grant: self.incoming.delegation.context("no delegation")?,
+                session: self.session,
+            });
+        }
+        deliver(self.incoming, response)?;
+        Ok(Outcome::Settled)
+    }
+}
+
+enum Outcome {
+    Settled,
+    Pending { grant: String, session: String },
+}
+
+const MAX_RESUMES: u64 = 64;
+
+fn disposition(response: Intent, delegated: bool, attempt: u64) -> Intent {
+    match (delegated, response) {
+        (false, Intent::Pending {} | Intent::Blocked { .. } | Intent::Complete { .. }) => Intent::Review {},
+        // A conversational reply does not certify the outcome of a delegation.
+        (true, Intent::Pending {} | Intent::Reply { .. }) if attempt < MAX_RESUMES => Intent::Pending {},
+        (true, Intent::Pending {} | Intent::Reply { .. }) => Intent::Blocked {
+            body: "Orbit reached its follow-up limit without a verified result. Please review the open task.".into(),
+        },
+        (_, other) => other,
     }
 }
 
@@ -146,8 +178,38 @@ fn deliver(incoming: crate::mcp::Incoming, response: Intent) -> Result<()> {
     match response {
         Intent::Silent {} => Ok(()),
         Intent::Review {} => incoming.reply("I received your request. It needs owner review in Neutron Core. No external action was taken.", true),
-        Intent::Reply { body } => incoming.reply(&body, false),
+        Intent::Reply { body } | Intent::Complete { body } => incoming.reply(&body, false),
+        Intent::Blocked { body } => incoming.reply(&body, true),
+        Intent::Pending {} => anyhow::bail!("pending work cannot be delivered as a result"),
     }
+}
+
+fn prepare(
+    (incoming, mut data): (crate::mcp::Incoming, Value),
+    event: &Value,
+    session: Option<&str>,
+) -> Result<Option<(crate::mcp::Incoming, Value)>> {
+    if let Some(resume) = event.get("resume") {
+        if incoming.delegation.is_none()
+            || incoming.delegation.as_deref() != resume["grant"].as_str()
+            || session.is_none()
+            || session != resume["session"].as_str()
+        {
+            incoming.reply(
+                "Orbit could not resume the original authorised session. Please review this task.",
+                true,
+            )?;
+            return Ok(None);
+        }
+        data["resume"] = resume["attempt"].clone();
+    }
+    if let Some(path) = incoming.receipt()
+        && let Some(result) = setup::read(&path, true)?
+    {
+        deliver(incoming, intent(&Value::String(result))?)?;
+        return Ok(None);
+    }
+    Ok(Some((incoming, data)))
 }
 
 fn lookup<'a>(state: &'a Value, did: &str, host: &str, event: &Value) -> Result<Option<&'a str>> {
@@ -202,7 +264,14 @@ struct Delivery {
     event: Value,
     due: Instant,
     delay: u64,
-    task: Option<JoinHandle<Result<()>>>,
+    task: Option<JoinHandle<Result<Outcome>>>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 impl Delivery {
@@ -218,6 +287,43 @@ impl Delivery {
             delay: 0,
             task: None,
         })
+    }
+
+    fn attempt(&self) -> u64 {
+        self.event["resume"]["attempt"].as_u64().unwrap_or_default()
+    }
+
+    fn defer(&mut self, grant: String, session: String) {
+        let attempt = self.attempt() + 1;
+        let delay = (60 << (attempt - 1).min(4)).min(900);
+        self.event["resume"] =
+            json!({"attempt":attempt,"grant":grant,"session":session,"at":now_secs()+delay});
+        self.due = Instant::now() + Duration::from_secs(delay);
+        self.delay = 0;
+    }
+
+    fn restore(row: &Value) -> Result<Self> {
+        let mut delivery = Self::new(row)?;
+        if let Some(resume) = row.get("resume") {
+            let at = resume["at"].as_u64().context("missing follow-up time")?;
+            let attempt = resume["attempt"]
+                .as_u64()
+                .context("missing follow-up count")?;
+            let grant = resume["grant"]
+                .as_str()
+                .context("missing follow-up grant")?;
+            let session = resume["session"]
+                .as_str()
+                .context("missing follow-up session")?;
+            ensure!(
+                (1..=MAX_RESUMES).contains(&attempt),
+                "invalid follow-up count"
+            );
+            delivery.event["resume"] =
+                json!({"attempt":attempt,"grant":grant,"session":session,"at":at});
+            delivery.due += Duration::from_secs(at.saturating_sub(now_secs()).min(900));
+        }
+        Ok(delivery)
     }
 
     fn retry(&mut self, blocked: bool) {
@@ -279,7 +385,7 @@ impl Workers {
         );
         let committed = after.clone();
         for row in rows {
-            let delivery = Delivery::new(row)?;
+            let delivery = Delivery::restore(row)?;
             let id = row["messageId"]
                 .as_str()
                 .context("invalid pending message")?;
@@ -318,7 +424,12 @@ impl Workers {
                 return true;
             };
             match task.join() {
-                Ok(Ok(())) => {
+                Ok(Ok(Outcome::Pending { grant, session })) => {
+                    row.defer(grant, session);
+                    self.changed = true;
+                    true
+                }
+                Ok(Ok(Outcome::Settled)) => {
                     if let Some(id) = row.event["messageId"].as_str() {
                         self.settled.push(id.to_owned());
                     }
@@ -384,7 +495,8 @@ impl Workers {
                     self.changed = true;
                 }
                 Ok(Some(job)) => {
-                    row.task = Some(std::thread::spawn(move || job.finish()));
+                    let attempt = row.attempt();
+                    row.task = Some(std::thread::spawn(move || job.finish(attempt)));
                 }
                 Err(_) => row.retry(false),
             }
@@ -405,12 +517,7 @@ impl Workers {
             .any(|row| row.task.as_ref().is_some_and(|job| !job.is_finished()))
         {
             report["availability"] = json!("live");
-            report["session_seen"] = json!(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs()
-            );
+            report["session_seen"] = json!(now_secs());
         } else {
             let installed = if host == "openbot" {
                 openbot::installed()
@@ -435,12 +542,6 @@ impl Workers {
             let Some(input) = crate::mcp::Incoming::read(host, did, event)? else {
                 return Ok(None);
             };
-            if let Some(path) = input.0.receipt()
-                && let Some(result) = setup::read(&path, true)?
-            {
-                deliver(input.0, intent(&Value::String(result))?)?;
-                return Ok(None);
-            }
             Some(input)
         };
         let grant = input
@@ -460,6 +561,10 @@ impl Workers {
         }
 
         let session = lookup(&state, did, host, event)?;
+        let Some(input) = prepare(input.context("missing worker input")?, event, session)? else {
+            return Ok(None);
+        };
+        let grant = input.0.delegation.as_deref();
         let home = std::env::var_os("HOME").context("missing HOME")?;
         let mut workspace = Path::new(&home)
             .join(".local/share/neutron-orbit/workers")
@@ -482,7 +587,6 @@ impl Workers {
             delegated: grant.is_some(),
         };
         let until = Instant::now() + Duration::from_secs(45);
-        let input = input.context("missing worker input")?;
         input.0.unchanged()?;
         let job = match host {
             "codex" => codex::wake(&scope, session, until, input)?,
@@ -561,7 +665,7 @@ mod tests {
             let (send, receive) = std::sync::mpsc::channel::<()>();
             let task = std::thread::spawn(move || {
                 let _ = receive.recv();
-                Ok(())
+                Ok(Outcome::Settled)
             });
             (send, task)
         };
@@ -602,6 +706,41 @@ mod tests {
             workers.pending[0].event["messageId"],
             event(2, 1)["messageId"]
         );
+    }
+
+    #[test]
+    fn a_follow_up_requires_a_grant_and_is_bounded_even_for_legacy_replies() {
+        for action in [
+            r#"{"action":"pending"}"#,
+            r#"{"action":"reply","body":"CI queued"}"#,
+        ] {
+            let response = || intent(&json!(action)).unwrap();
+            assert!(matches!(
+                disposition(response(), true, 0),
+                Intent::Pending {}
+            ));
+            assert!(matches!(
+                disposition(response(), true, MAX_RESUMES),
+                Intent::Blocked { .. }
+            ));
+            assert!(!matches!(
+                disposition(response(), false, 0),
+                Intent::Pending {}
+            ));
+        }
+        let mut untrusted = event(1, 1);
+        untrusted["resume"] = json!({"attempt":10,"at":u64::MAX});
+        let mut first = Delivery::new(&untrusted).unwrap();
+        assert_eq!(first.attempt(), 0);
+        first.defer("grant".into(), "session".into());
+        let waiting = Delivery::restore(&first.event).unwrap();
+        assert!(waiting.due > Instant::now());
+        let mut workers = Workers::default();
+        workers.pending.push(waiting);
+        workers.enqueue(&event(2, 1)).unwrap();
+        workers.enqueue(&event(3, 3)).unwrap();
+        assert_eq!(workers.next_ready(), Some(2));
+        assert!(!workers.busy());
     }
 
     #[test]
