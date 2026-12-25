@@ -221,15 +221,43 @@ fn opencode_mode(cmd: &Command, dir: &Path, deadline: Instant) -> Result<&'stati
     }
 }
 
-fn opencode(cmd: &mut Command, model: &str, delegated: bool, mode: &str) -> Result<()> {
+fn opencode(
+    cmd: &mut Command,
+    model: &str,
+    delegated: bool,
+    mode: &str,
+    data: &Path,
+) -> Result<()> {
     ensure!(crate::machine::valid_model(model), "missing approved model");
-    let (provider, _) = model.split_once('/').context("missing provider")?;
+    let (provider, id) = model.split_once('/').context("missing provider")?;
     let permission = if delegated { "allow" } else { "deny" };
-    let config = json!({
+    let mut config = json!({
         "autoupdate":false, "share":"disabled", "permission":{"*":permission},
         "model":model, "small_model":model, "enabled_providers":[provider],
         "agent":{"orbit":{"mode":"primary","permission":{"*":permission}}}
     });
+    if mode == "--standalone" {
+        // A fresh v2 database imports every login from XDG_DATA_HOME. Keep
+        // that directory private and resolve just the approved API login.
+        let auth: Value = serde_json::from_slice(&std::fs::read(data.join("opencode/auth.json"))?)?;
+        let login = &auth[provider];
+        ensure!(login["type"] == "api", "OpenCode 2 requires an API login");
+        let key = login["key"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("missing OpenCode API login")?;
+        cmd.env("ORBIT_PROVIDER_KEY", key);
+        config["provider"][provider]["options"]["apiKey"] = json!("{env:ORBIT_PROVIDER_KEY}");
+    } else {
+        cmd.env("XDG_DATA_HOME", data);
+    }
+    if provider == "openscale" {
+        let entry = &mut config["provider"][provider];
+        entry["npm"] = json!("@ai-sdk/openai-compatible");
+        entry["name"] = json!("OpenScale");
+        entry["options"]["baseURL"] = json!("https://api.openscale.so/v1");
+        entry["models"][id] = json!({"name":id});
+    }
     cmd.env("OPENCODE_DISABLE_AUTOUPDATE", "1")
         .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
         .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
@@ -300,8 +328,10 @@ pub(super) fn wake(
                     "plugins",
                 ],
             )?;
-            cmd.env("XDG_DATA_HOME", data)
-                .env("OPENCODE_DB", dir.join("session.db"));
+            cmd.env("OPENCODE_DB", dir.join("session.db"));
+            let model = incoming.model().context("missing approved model")?;
+            let mode = opencode_mode(&cmd, &dir, deadline)?;
+            opencode(&mut cmd, model, scope.delegated, mode, &data)?;
         }
         _ => bail!("unsupported automatic listener"),
     }
@@ -317,9 +347,6 @@ pub(super) fn wake(
             }
         }
         "opencode" => {
-            let model = incoming.model().context("missing approved model")?;
-            let mode = opencode_mode(&cmd, &dir, deadline)?;
-            opencode(&mut cmd, model, scope.delegated, mode)?;
             if let Some(id) = session {
                 cmd.args(["--session", id]);
             } else {
@@ -513,7 +540,14 @@ mod tests {
             assert_eq!(has("--max-turns"), !delegated);
 
             let mut cmd = Command::new("opencode");
-            opencode(&mut cmd, "provider/approved", delegated, "--standalone").unwrap();
+            opencode(
+                &mut cmd,
+                "provider/approved",
+                delegated,
+                "--pure",
+                Path::new("/data"),
+            )
+            .unwrap();
             assert_eq!(cmd.get_args().any(|arg| arg == "--auto"), delegated);
             let raw = cmd
                 .get_envs()

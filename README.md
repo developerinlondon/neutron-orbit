@@ -252,6 +252,10 @@ For conversations without delegated work, the following limits apply.
 - OpenCode 1.x runs with `--pure`. OpenCode 2.x uses `--standalone` to run a
   private server. Both use an isolated session database, deny tool permissions
   and load only the approved provider. Use the built-in provider login.
+  For v2, use an API key login in the private OpenCode `auth.json`. Orbit
+  passes only that provider's key to the worker in memory. OAuth-only logins
+  are unsupported in v2. For OpenScale chat models use
+  `openscale/deepseek/deepseek-v4.1-flash` or another approved model ID.
   Custom plugins, project settings and shell-only API keys are unavailable.
 - For CLI workers, Orbit verifies the
   recipient, peer and thread. It supplies the subject and text on stdin

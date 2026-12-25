@@ -359,9 +359,24 @@ fn dedicated_harnesses_resume_their_own_tool_free_sessions() {
 fn opencode_v2_resumes_in_a_private_server_without_granting_tools() {
     let script = NATIVE
         .replace("echo 1.17.18", "echo 'opencode v2.6.7'")
+        .replace("provider/approved", "openscale/deepseek/deepseek-v4.1-flash")
+        .replace("sid=ses_", r#"[ -z "$XDG_DATA_HOME" ] && [ "$ORBIT_PROVIDER_KEY" = selected ] || exit 15
+        case "$OPENCODE_CONFIG_CONTENT" in *selected*|*unrelated*) exit 16;; *api.openscale.so/v1*) ;; *) exit 17;; esac
+        sid=ses_"#)
         .replace("run*--pure*", "run*--standalone*")
         .replace("*--continue*", "*--pure*|*--continue*");
-    Test::new("opencode", &script).run();
+    let f = Test::new("opencode", &script);
+    let config = fs::read_to_string(&f.config).unwrap().replace(
+        "provider/approved",
+        "openscale/deepseek/deepseek-v4.1-flash",
+    );
+    file(&f.config, &config, 0o600);
+    file(
+        &f.dir.join(".local/share/opencode/auth.json"),
+        r#"{"openscale":{"type":"api","key":"selected"},"other":{"type":"api","key":"unrelated"}}"#,
+        0o600,
+    );
+    f.run();
 }
 
 #[test]
