@@ -69,6 +69,11 @@ if [ "$2" = whoami ]; then
     echo '{{"did":"did:key:zAgent"}}'
     exit
 fi
+if [ "$2" = catalog ]; then
+    [ "$args" = '{{"category":"tools"}}' ] || exit 14
+    echo '{{"did":"did:key:zAgent","tools":[{{"name":"whoami","inputSchema":{{"type":"object"}}}},{{"name":"first_tool","inputSchema":{{"type":"object"}}}}]}}'
+    exit
+fi
 if [ "$2" = read ]; then
     case "$args" in
       *{FIRST}*) id={FIRST}; auto=false; body=FIRST-SYNTHETIC;;

@@ -189,7 +189,14 @@ fn two_interactive_identities_never_fall_back_to_each_other_or_a_broader_grant()
         .unwrap();
     file(
         &second,
-        "#!/bin/sh\ncat >/dev/null\necho '{\"did\":\"did:key:zSecond\"}'\n",
+        r#"#!/bin/sh
+cat >/dev/null
+if [ "$2" = catalog ]; then
+    echo '{"did":"did:key:zSecond","tools":[{"name":"whoami","inputSchema":{"type":"object"}},{"name":"second_tool","inputSchema":{"type":"object"}}]}'
+else
+    echo '{"did":"did:key:zSecond"}'
+fi
+"#,
         0o700,
     );
     let metadata = grant(&f.dir, OTHER, "second");
@@ -210,13 +217,12 @@ fn two_interactive_identities_never_fall_back_to_each_other_or_a_broader_grant()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(replies[1]["result"]["structuredContent"]["did"], did);
-        assert!(
-            replies[2]["result"]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["name"] == "peg")
-        );
+        let expected = if id == AGENT {
+            "first_tool"
+        } else {
+            "second_tool"
+        };
+        assert_eq!(replies[2]["result"]["tools"][1]["name"], expected);
     }
     let mut broad: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
     broad["actions"] = json!(["tasks", "delegate"]);
