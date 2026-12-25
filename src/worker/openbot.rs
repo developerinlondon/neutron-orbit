@@ -70,11 +70,15 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    pub(super) fn finish(mut self, worker: &mut Process, until: Instant) -> Result<Intent> {
+    pub(super) fn finish(
+        mut self,
+        worker: &mut Process,
+        limit: super::TurnLimit,
+    ) -> Result<Intent> {
         loop {
             let response = self.client.call(
                 worker,
-                until,
+                limit.deadline(Instant::now()),
                 "wait_for_task",
                 json!({
                     "receipt":self.receipt,"seconds":25

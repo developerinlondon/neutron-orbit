@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.20](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.20)
+[Release v0.1.21](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.21)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.20
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.21
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -206,6 +206,14 @@ their native automatic tool permissions. Only enable this for trusted teams.
 Each grant has its own session map. Turning delegation off affects new
 turns. Already running work can still finish. If sending a result fails,
 Orbit keeps the completed answer privately until delivery succeeds.
+
+Orbit gives delegated workers 30 minutes between events. Each worker event
+renews that window. Other automatic turns retain their five-minute limit.
+When Core advertises progress support, Orbit sends a fixed start notice in
+the request thread, then updates after 5, 15 and 30 minutes and at 1, 2, 4,
+8 and 16 hours if work continues. Notices contain no worker output. Each
+has a separate key so retries do not duplicate it. A failed notice leaves
+the worker running. Only the final answer triggers acknowledgement.
 
 ### Delivery and recovery
 

@@ -94,11 +94,15 @@ impl Profile {
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.call_with_timeout(name, args, Duration::from_secs(95))
+    }
+
+    fn call_with_timeout(&self, name: &str, args: &Value, timeout: Duration) -> Result<Value> {
         let guard = File::open(self.config.parent().context("no configuration")?)?;
         guard.try_lock_shared()?;
         self.unchanged()?;
         let mut me = self
-            .invoke("whoami", &json!({}))
+            .invoke("whoami", &json!({}), timeout)
             .context("identity unavailable")?;
         self.unchanged()?;
         ensure!(me["did"] == self.did, "wrong local identity");
@@ -124,7 +128,9 @@ impl Profile {
                 });
             return Ok(me);
         }
-        let result = self.invoke(name, args).context("tool unavailable")?;
+        let result = self
+            .invoke(name, args, timeout)
+            .context("tool unavailable")?;
         self.unchanged()?;
         if name == "catalog" && args["category"] == "tools" {
             ensure!(result["did"] == self.did, "wrong catalog identity");
@@ -132,7 +138,7 @@ impl Profile {
         Ok(result)
     }
 
-    fn invoke(&self, name: &str, args: &Value) -> Option<Value> {
+    fn invoke(&self, name: &str, args: &Value, timeout: Duration) -> Option<Value> {
         let mut child = Command::new(&self.helper)
             .args(["call", name, "-"])
             .env_clear()
@@ -152,7 +158,7 @@ impl Profile {
         let payload = serde_json::to_vec(args).ok()?;
         // Bound both directions, including a helper that stops draining stdin.
         let (sender, receiver) = mpsc::sync_channel(1);
-        let deadline = Instant::now() + Duration::from_secs(95);
+        let deadline = Instant::now() + timeout;
         std::thread::spawn(move || {
             let _ = sender.send(exchange(input, output, &payload));
         });
@@ -586,10 +592,11 @@ pub(crate) fn openbot(target: &str, did: &str, dir: &Path) -> Result<(Profile, S
 }
 
 // Automatic workers have no inbox tools. Orbit alone reads the assigned
-// envelope and can carry out one narrowly validated reply after it exits.
+// envelope and sends fixed progress notices separately from the final reply.
 pub(crate) struct Incoming {
     profile: Profile,
     bridge: Bridge,
+    progress: bool,
     pub(crate) delegation: Option<String>,
 }
 
@@ -601,6 +608,25 @@ fn delegation(result: &Value, may_answer: bool) -> Option<String> {
         .as_str()
         .filter(|id| id.len() == 32 && id.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')))
         .map(str::to_owned)
+}
+
+fn progress_updates(
+    done: mpsc::Receiver<()>,
+    elapsed: impl Fn() -> Duration,
+    mut notify: impl FnMut(u64) -> Result<()>,
+) {
+    for minute in [0, 5, 15, 30, 60, 120, 240, 480, 960] {
+        let delay = Duration::from_secs(minute * 60).saturating_sub(elapsed());
+        if !matches!(
+            done.recv_timeout(delay),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            break;
+        }
+        if notify(minute).is_err() {
+            eprintln!("Orbit could not deliver a progress notice. Work continues.");
+        }
+    }
 }
 
 impl Incoming {
@@ -666,10 +692,44 @@ impl Incoming {
             Self {
                 profile,
                 bridge,
+                progress: delegation.is_some() && result["message"]["orbit_progress"] == true,
                 delegation,
             },
             data,
         )))
+    }
+
+    pub(crate) fn with_progress<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.progress {
+            return work();
+        }
+        std::thread::scope(|scope| {
+            let (stop, done) = mpsc::channel::<()>();
+            let start = Instant::now();
+            scope.spawn(move || {
+                progress_updates(done, || start.elapsed(), |m| self.progress_notice(m))
+            });
+            let result = work();
+            drop(stop);
+            result
+        })
+    }
+
+    fn progress_notice(&self, minute: u64) -> Result<()> {
+        let id = self.bridge.message.as_deref().context("missing message")?;
+        let body = if minute == 0 {
+            "I received your request and started working on it.".to_owned()
+        } else {
+            format!("Work is still underway after {minute} minutes. I’ll send the result here.")
+        };
+        let args = json!({"id":id, "kind":"notification", "body":body,
+            "idempotency_key":format!("orbit-progress-{id}-{minute}")});
+        // Join before final delivery so a slow notice cannot arrive after the answer.
+        let result = self
+            .profile
+            .call_with_timeout("reply", &args, Duration::from_secs(5))?;
+        ensure!(result["id"].as_str().is_some_and(ulid), "missing notice id");
+        Ok(())
     }
 
     pub(crate) fn reply(mut self, body: &str, review: bool) -> Result<()> {

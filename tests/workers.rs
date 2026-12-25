@@ -149,12 +149,24 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         self.verify_turns("orbit-sessions.json");
     }
 
-    fn delegated(host: &str, script: &str) {
+    fn delegated_fixture(host: &str, script: &str) -> Self {
         let test = Self::new(host, script);
         let helper = fs::read_to_string(&test.helper).unwrap().replace(
             r#"{"message":{"id":"#,r#"{"delegation":true,"delegation_id":"0123456789abcdef0123456789abcdef","message":{"id":"#);
         file(&test.helper, &helper, 0o700);
+        test
+    }
+
+    fn delegated(host: &str, script: &str) {
+        let test = Self::delegated_fixture(host, script);
         test.verify_turns("orbit-sessions-0123456789abcdef0123456789abcdef.json");
+        assert_eq!(
+            fs::read_to_string(test.dir.join("replies"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
         assert!(!test.helper.with_file_name("orbit-sessions.json").exists());
     }
 
@@ -246,6 +258,54 @@ printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-000
             "*--dangerously-bypass-approvals-and-sandbox*",
         ),
     );
+}
+
+#[test]
+fn progress_is_scoped_and_failure_never_restarts_or_acknowledges_the_worker() {
+    let script = r#"#!/bin/sh
+echo turn >> "$HOME/frames"
+printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-0000000000df"}' '{"type":"turn.started"}'
+for n in 1 2 3 4 5 6 7 8 9 10; do
+    [ ! -f "$HOME/notified" ] || break
+    /bin/sleep 0.2
+done
+/bin/rm "$HOME/notified" || exit 4
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"action\":\"reply\",\"body\":\"finished\"}"}}' '{"type":"turn.completed"}'
+"#;
+    let test = Test::delegated_fixture("codex", script);
+    let helper = fs::read_to_string(&test.helper)
+        .unwrap()
+        .replace(
+            r#""message":{"id":"#,
+            r#""message":{"orbit_progress":true,"id":"#,
+        )
+        .replace(
+            r#"echo "$args" >> "$HOME/replies""#,
+            r#"
+    echo "$args" >> "$HOME/replies"
+    case "$args" in
+      *orbit-progress-*) : > "$HOME/notified"; case "$args" in *FIRST_ID*) exit 12;; esac;;
+    esac"#,
+        )
+        .replace("FIRST_ID", FIRST);
+    file(&test.helper, &helper, 0o700);
+    test.wait_for_turns();
+    let lines = |name| fs::read_to_string(test.dir.join(name)).unwrap();
+    assert_eq!(lines("frames").lines().count(), 2);
+    let replies: Vec<Value> = lines("replies")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 4);
+    assert_eq!(lines("acks").lines().count(), 2);
+    for (id, pair) in [FIRST, SECOND].into_iter().zip(replies.as_chunks::<2>().0) {
+        assert_eq!(pair[0]["id"], id);
+        assert_eq!(pair[0]["kind"], "notification");
+        assert_eq!(pair[0]["idempotency_key"], format!("orbit-progress-{id}-0"));
+        assert!(!pair[0].to_string().contains("SYNTHETIC"));
+        assert_eq!(pair[1]["idempotency_key"], format!("orbit-auto-{id}"));
+        assert_eq!(pair[1]["body"], "finished");
+    }
 }
 
 #[test]

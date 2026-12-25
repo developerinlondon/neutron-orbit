@@ -77,10 +77,10 @@ pub(super) fn wake(
     }))
 }
 
-pub(super) fn finish(worker: &mut Process, timeout: Instant) -> Result<Intent> {
+pub(super) fn finish(worker: &mut Process, limit: super::TurnLimit) -> Result<Intent> {
     let mut answer = Value::Null;
     loop {
-        let frame = worker.next(timeout)?;
+        let frame = worker.next(limit.deadline(Instant::now()))?;
         match frame["type"].as_str() {
             Some("item.completed") if frame["item"]["type"] == "agent_message" => {
                 answer = frame["item"]["text"].clone();

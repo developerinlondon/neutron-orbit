@@ -6,6 +6,27 @@ const ID: &str = "01KDAT08FJN86F52M1H0HDHNW1";
 const OTHER: &str = "01KDAT08FJN86F52M1H0HDHNW2";
 
 #[test]
+fn notices_continue_after_a_failure_and_stop_as_soon_as_work_finishes() {
+    let (stop, done) = mpsc::channel();
+    let mut minutes = Vec::new();
+    progress_updates(
+        done,
+        || Duration::from_secs(31 * 60),
+        |minute| {
+            minutes.push(minute);
+            if minute == 5 {
+                anyhow::bail!("notice unavailable");
+            }
+            if minute == 15 {
+                stop.send(())?;
+            }
+            Ok(())
+        },
+    );
+    assert_eq!(minutes, [0, 5, 15]);
+}
+
+#[test]
 fn only_a_core_grant_can_enable_a_reply_worker() {
     let id = "0123456789abcdef0123456789abcdef";
     let grant = json!({"delegation":true,"delegation_id":id});
