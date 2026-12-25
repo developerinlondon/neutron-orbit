@@ -7,7 +7,7 @@ use std::env;
 use std::fs::DirBuilder;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -185,7 +185,43 @@ fn grok_flags(cmd: &mut Command, delegated: bool) {
     cmd.args(["--output-format", "streaming-messages-json"]);
 }
 
-fn opencode(cmd: &mut Command, model: &str, delegated: bool) -> Result<()> {
+fn opencode_mode(cmd: &Command, dir: &Path, deadline: Instant) -> Result<&'static str> {
+    let mut probe = Command::new(cmd.get_program())
+        .env_clear()
+        .env("HOME", dir)
+        .env("PATH", env::var_os("PATH").context("missing PATH")?)
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
+        .current_dir(dir)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    while probe.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = probe.kill();
+            let _ = probe.wait();
+            bail!("OpenCode version check timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let output = probe.wait_with_output()?;
+    ensure!(output.status.success(), "OpenCode version check failed");
+    let version = std::str::from_utf8(&output.stdout)?.trim();
+    match version
+        .strip_prefix("opencode v")
+        .unwrap_or(version)
+        .split('.')
+        .next()
+    {
+        Some("1") => Ok("--pure"),
+        Some("2") => Ok("--standalone"),
+        _ => bail!("unsupported OpenCode version"),
+    }
+}
+
+fn opencode(cmd: &mut Command, model: &str, delegated: bool, mode: &str) -> Result<()> {
     ensure!(crate::machine::valid_model(model), "missing approved model");
     let (provider, _) = model.split_once('/').context("missing provider")?;
     let permission = if delegated { "allow" } else { "deny" };
@@ -198,10 +234,11 @@ fn opencode(cmd: &mut Command, model: &str, delegated: bool) -> Result<()> {
         .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
         .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
         .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
+        .env("OPENCODE_CONFIG_PROJECT_DISABLE", "1")
         .env("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1")
         .env("OPENCODE_CONFIG_CONTENT", config.to_string())
         .args([
-            "run", "--pure", "--format", "json", "--agent", "orbit", "--model", model,
+            "run", mode, "--format", "json", "--agent", "orbit", "--model", model,
         ]);
     if delegated {
         cmd.arg("--auto");
@@ -243,7 +280,10 @@ pub(super) fn wake(
         "opencode" => {
             let data = location("XDG_DATA_HOME", home.join(".local/share"));
             private_login(&data.join("opencode/auth.json"), home.metadata()?.uid())?;
-            check_workspace_config(&dir, &[".opencode", "AGENTS.md"])?;
+            check_workspace_config(
+                &dir,
+                &[".opencode", "opencode.json", "opencode.jsonc", "AGENTS.md"],
+            )?;
             check_workspace_config(
                 &dir.join(".config/opencode"),
                 &[
@@ -278,7 +318,8 @@ pub(super) fn wake(
         }
         "opencode" => {
             let model = incoming.model().context("missing approved model")?;
-            opencode(&mut cmd, model, scope.delegated)?;
+            let mode = opencode_mode(&cmd, &dir, deadline)?;
+            opencode(&mut cmd, model, scope.delegated, mode)?;
             if let Some(id) = session {
                 cmd.args(["--session", id]);
             } else {
@@ -472,7 +513,7 @@ mod tests {
             assert_eq!(has("--max-turns"), !delegated);
 
             let mut cmd = Command::new("opencode");
-            opencode(&mut cmd, "provider/approved", delegated).unwrap();
+            opencode(&mut cmd, "provider/approved", delegated, "--standalone").unwrap();
             assert_eq!(cmd.get_args().any(|arg| arg == "--auto"), delegated);
             let raw = cmd
                 .get_envs()

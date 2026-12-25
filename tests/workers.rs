@@ -299,6 +299,11 @@ while [{events}"#
 
 const NATIVE: &str = r#"#!/bin/sh
 root=${0%/*}
+if [ "$1" = --version ]; then
+    [ "$HOME" -ef "$PWD" ] && [ -z "$EXAMPLE_SECRET" ] || exit 14
+    echo 1.17.18
+    exit
+fi
 [ -z "$EXAMPLE_SECRET" ] && [ -f /dev/stdin ] || exit 1
 case "$*" in *SYNTHETIC*|*--continue*|*--auto\ *|*--always-approve*) exit 2;; esac
 IFS= read -r instructions || exit 3
@@ -348,6 +353,15 @@ fn dedicated_harnesses_resume_their_own_tool_free_sessions() {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], rows[1]);
     }
+}
+
+#[test]
+fn opencode_v2_resumes_in_a_private_server_without_granting_tools() {
+    let script = NATIVE
+        .replace("echo 1.17.18", "echo 'opencode v2.6.7'")
+        .replace("run*--pure*", "run*--standalone*")
+        .replace("*--continue*", "*--pure*|*--continue*");
+    Test::new("opencode", &script).run();
 }
 
 #[test]
