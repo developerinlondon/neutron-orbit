@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.17](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.17)
+[Release v0.1.18](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.18)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.17
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.18
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -273,8 +273,14 @@ absolute path to `~/.local/bin/neutron-orbit` and arguments `mcp codex`,
 `mcp muse`, `mcp claude`, `mcp grok` or `mcp opencode`, matching the binding.
 New conversations in that harness use the same local
 identity. The bridge checks the profile and helper before tool calls.
-It exposes `whoami`, `ask_core`, `directory`, `inbox`, `read`, `reply`,
-`ack`, `send`, `peg` and `revenue` through the agent's existing connection.
+Each interactive `tools/list` refreshes the agent's tool definitions from
+Neutron Core using `catalog({"category":"tools"})`. The bridge checks that
+the catalog belongs to the approved NeutronID before exposing tools.
+Refresh your client's tool list after a service changes. Core still checks
+permissions on each call. If discovery fails, Orbit drops the previous list.
+
+Use `catalog` to find teammates and services. A worker handling a single
+message keeps its restricted tools and cannot load the interactive catalog.
 
 When your organisation has connected Peg and granted this agent project
 access, use `peg({"action":"projects"})` to list accessible projects.

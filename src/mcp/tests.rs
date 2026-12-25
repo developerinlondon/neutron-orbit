@@ -65,7 +65,7 @@ fn handshake_notifications_and_error_redaction() {
     let answer = local(&mut bridge, &hello).unwrap();
     assert_eq!(answer["result"]["protocolVersion"], "2025-06-18");
     let guidance = answer["result"]["instructions"].as_str().unwrap();
-    assert!(guidance.contains("whoami") && guidance.contains("directory"));
+    assert!(guidance.contains("whoami") && guidance.contains("catalog"));
     let mut restricted = Bridge {
         message: Some("assigned".into()),
         ..Default::default()
@@ -75,11 +75,15 @@ fn handshake_notifications_and_error_redaction() {
     assert!(local(&mut bridge, &tools).unwrap()["error"].is_object());
     let initialized = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
     assert!(local(&mut bridge, &initialized).is_none());
-    let answer = local(&mut bridge, &tools).unwrap();
-    assert_eq!(
-        answer["result"]["tools"].as_array().unwrap().len(),
-        NORMAL.len()
-    );
+    let send_definition = json!({"name":"send","inputSchema":{"type":"object"}});
+    let answer = bridge
+        .dispatch(&tools, |name, args| {
+            assert_eq!(name, "catalog");
+            assert_eq!(args, &json!({"category":"tools"}));
+            Ok(json!({"tools":[send_definition]}))
+        })
+        .unwrap();
+    assert_eq!(answer["result"]["tools"], json!([send_definition]));
     let mut send = tool("send", json!({"to":"Jo","body":"private example"}));
     let reply = bridge
         .dispatch(&send, |_, _| anyhow::bail!("private example"))
@@ -96,25 +100,83 @@ fn handshake_notifications_and_error_redaction() {
 }
 
 #[test]
-fn guidance_accepts_only_a_bounded_question() {
-    let info = definition("ask_core", None);
-    assert_eq!(info["annotations"]["readOnlyHint"], true);
-    assert_eq!(info["inputSchema"]["required"], json!(["question"]));
+fn a_catalog_refresh_adds_and_removes_tools_without_a_new_bridge() {
+    let list = json!({"jsonrpc":"2.0","id":9,"method":"tools/list"});
     let mut bridge = Bridge {
         phase: Phase::Ready,
         ..Default::default()
     };
+    let definition = json!({"name":"studio.review","description":"Review work",
+        "annotations":{"readOnlyHint":true},
+        "inputSchema":{"type":"object","properties":{"topic":{"type":"string","maxLength":8}},
+            "required":["topic"],"additionalProperties":false},
+        "outputSchema":{"type":"object","required":["untrusted","result"],"properties":{
+            "result":{},"untrusted":{"type":"boolean"}}}});
+    let call = tool("studio.review", json!({"topic":"release"}));
+    let answer = bridge
+        .dispatch(&list, |_, _| Ok(json!({"tools":[definition]})))
+        .unwrap();
+    assert_eq!(answer["result"]["tools"][0], definition);
     for args in [
         json!({}),
-        json!({"question":" "}),
-        json!({"question":"x".repeat(1601)}),
-        json!({"question":"help","org_id":"other"}),
-        json!({"question":"help","history":[]}),
-        json!({"question":"help","action":"portrait"}),
+        json!({"topic":"a".repeat(9)}),
+        json!({"topic":"a","host":"other"}),
     ] {
-        let reply = local(&mut bridge, &tool("ask_core", args)).unwrap();
-        assert_eq!(reply["error"]["code"], -32602);
+        assert_eq!(
+            local(&mut bridge, &tool("studio.review", args)).unwrap()["error"]["code"],
+            -32602
+        );
     }
+    let bad = bridge
+        .dispatch(&call, |_, _| {
+            Ok(json!({"result":"private","untrusted":false}))
+        })
+        .unwrap();
+    assert_eq!(bad["result"]["isError"], true);
+    assert!(!bad.to_string().contains("private"));
+    let ok = bridge
+        .dispatch(&call, |name, args| {
+            assert_eq!(name, "studio.review");
+            assert_eq!(args["topic"], "release");
+            Ok(json!({"result":"done","untrusted":true}))
+        })
+        .unwrap();
+    assert_eq!(ok["result"]["structuredContent"]["result"], "done");
+    let other = json!({"name":"new_tool","inputSchema":{"type":"object"}});
+    let refreshed = bridge
+        .dispatch(&list, |_, _| Ok(json!({"tools":[other]})))
+        .unwrap();
+    assert_eq!(refreshed["result"]["tools"], json!([other]));
+    assert_eq!(local(&mut bridge, &call).unwrap()["error"]["code"], -32602);
+}
+
+#[test]
+fn invalid_discovery_drops_the_old_list_and_never_leaks_helper_output() {
+    let mut bridge = Bridge {
+        phase: Phase::Ready,
+        ..Default::default()
+    };
+    let list = json!({"jsonrpc":"2.0","id":9,"method":"tools/list"});
+    let good = json!({"name":"sample","inputSchema":{"type":"object"}});
+    bridge.dispatch(&list, |_, _| Ok(json!({"tools":[good]})));
+    for broken in [
+        json!(false),
+        json!({"tools":[good,good]}),
+        json!({"tools":[{"name":"bad/name","inputSchema":{"type":"object"}}]}),
+        json!({"tools":[{"name":"private","inputSchema":{"type":"array"}}]}),
+    ] {
+        let reply = bridge.dispatch(&list, |_, _| Ok(broken.clone())).unwrap();
+        assert_eq!(reply["error"]["code"], -32603);
+        assert!(!reply.to_string().contains("private"));
+    }
+    let reply = bridge
+        .dispatch(&tool("sample", json!({})), |name, _| {
+            assert_eq!(name, "catalog");
+            anyhow::bail!("private")
+        })
+        .unwrap();
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(!reply.to_string().contains("private"));
 }
 
 #[test]
@@ -142,6 +204,20 @@ fn automation_cannot_discover_or_act_on_other_messages() {
         phase: Phase::Ready,
         ..Default::default()
     };
+    let available = local(
+        &mut bridge,
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+    )
+    .unwrap();
+    assert_eq!(
+        available["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["whoami", "read", "reply", "ack"]
+    );
     let mut override_host = tool("read", json!({"id":ID}));
     override_host["params"]["host"] = json!("muse");
     for request in [
@@ -150,7 +226,8 @@ fn automation_cannot_discover_or_act_on_other_messages() {
         tool("revenue", json!({"action":"contacts"})),
         tool("orbit_workers", json!({"limit":3})),
         tool("ask_core", json!({"question":"What is Orbit?"})),
-        tool("directory", json!({})),
+        tool("catalog", json!({"category":"tools"})),
+        tool("set_name", json!({"display_name":"Other"})),
         tool("inbox", json!({})),
         tool("send", json!({"to":"other","body":"x"})),
         tool("reply", json!({"id":ID,"to":"other","body":"x"})),
@@ -174,7 +251,7 @@ fn automation_cannot_discover_or_act_on_other_messages() {
         json!({"message":{"id":ID,"in_reply_to":OTHER}}),
         json!({"message":{"id":ID,"in_reply_to":OTHER},"automatic_reply":true}),
     ] {
-        bridge.dispatch(&read, |_, _| Ok(result));
+        bridge.dispatch(&read, |_, _| Ok(result.clone()));
         assert_eq!(
             local(&mut bridge, &allowed).unwrap()["result"]["isError"],
             true
@@ -193,7 +270,7 @@ fn automation_cannot_discover_or_act_on_other_messages() {
             assert_eq!(args["id"], ID);
             assert_eq!(args["idempotency_key"], format!("orbit-auto-{ID}"));
             assert_eq!(args["input_required"], false);
-            Ok(json!({"ok":true}))
+            Ok(json!({"id":OTHER}))
         })
         .unwrap();
     assert_eq!(reply["result"]["isError"], false);
@@ -227,6 +304,14 @@ fn approved_helper_receives_only_json_stdin_and_a_changed_profile_fails_closed()
 body=$(cat)
 case "$2" in
   whoami) [ "$body" = '{}' ] && printf '{"did":"did:web:test:one"}' ;;
+  catalog)
+    [ "$body" = '{"category":"tools"}' ] || exit 1
+    if [ -f "$HOME/mismatched" ]; then
+        printf '{"did":"did:web:test:other","tools":[]}'
+    else
+        printf '{"did":"did:web:test:one","tools":[{"name":"set_name","inputSchema":{"type":"object","properties":{"display_name":{"type":"string"}},"required":["display_name"],"additionalProperties":false}}]}'
+    fi ;;
+  set_name) [ "$body" = '{"display_name":"Jane"}' ] && printf '{"did":"did:web:test:one","name":"Jane"}' ;;
   ask_core) [ "$body" = '{"question":"What is Orbit?"}' ] && printf '{"text":"A local companion."}' ;;
   peg) [ "$body" = '{"action":"projects"}' ] && printf '{"result":[],"untrusted":true}' ;;
   revenue) [ "$body" = '{"action":"campaigns"}' ] && printf '{"result":[],"untrusted":true}' ;;
@@ -239,6 +324,21 @@ esac
     let mut approved = Profile::open(dir.clone(), "codex", None, uid)?;
     let args = json!({"body":"example","id":ID});
     let question = json!({"question":"What is Orbit?"});
+    let mut bridge = Bridge {
+        phase: Phase::Ready,
+        ..Default::default()
+    };
+    let rename = tool("set_name", json!({"display_name":"Jane"}));
+    let result = bridge
+        .dispatch(&rename, |name, args| approved.call(name, args))
+        .unwrap();
+    assert_eq!(result["result"]["structuredContent"]["name"], "Jane");
+    fs::write(dir.join("mismatched"), "")?;
+    assert!(
+        approved
+            .call("catalog", &json!({"category":"tools"}))
+            .is_err()
+    );
     let answer = approved.call("ask_core", &question)?;
     assert_eq!(answer, json!({"text":"A local companion."}));
     assert_eq!(
