@@ -298,7 +298,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{
         .collect();
     assert_eq!(replies.len(), 4);
     assert_eq!(lines("acks").lines().count(), 2);
-    for (id, pair) in [FIRST, SECOND].into_iter().zip(replies.chunks_exact(2)) {
+    for (id, pair) in [FIRST, SECOND].into_iter().zip(replies.as_chunks::<2>().0) {
         assert_eq!(pair[0]["id"], id);
         assert_eq!(pair[0]["kind"], "notification");
         assert_eq!(pair[0]["idempotency_key"], format!("orbit-progress-{id}-0"));
