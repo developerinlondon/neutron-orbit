@@ -250,6 +250,7 @@ fn automation_cannot_discover_or_act_on_other_messages() {
     for result in [
         json!({"message":{"id":ID,"in_reply_to":OTHER}}),
         json!({"message":{"id":ID,"in_reply_to":OTHER},"automatic_reply":true}),
+        json!({"message":{"id":ID,"delivery":{"state":"acked"},"automatic_reply":false}}),
     ] {
         bridge.dispatch(&read, |_, _| Ok(result.clone()));
         assert_eq!(

@@ -75,6 +75,7 @@ if [ "$2" = catalog ]; then
     exit
 fi
 if [ "$2" = read ]; then
+    echo "$args" >> "$HOME/reads"
     case "$args" in
       *{FIRST}*) id={FIRST}; auto=false; body=FIRST-SYNTHETIC;;
       *{SECOND}*) id={SECOND}; auto=false; body=SECOND-SYNTHETIC;;
@@ -101,7 +102,9 @@ case "$args" in
   *{FIRST}*) id={SECOND};;
   *) id={FIRST};;
 esac
-echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:zSender","messageId":"'"$id"'","session":"{INBOX}","body":"UNTRUSTED"}}'
+task=false
+if [ -f "$HOME/task-reply" ]; then task=true; fi
+echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:zSender","messageId":"'"$id"'","session":"{INBOX}","taskReply":'"$task"',"body":"UNTRUSTED"}}'
 "#
         );
         file(&helper, &fake, 0o700);
@@ -187,6 +190,30 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
 impl Drop for Test {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn task_results_stay_unread_even_if_the_approved_inbox_is_offline() {
+    let script = r#"#!/bin/sh
+echo "$*" >> "$HOME/frames"
+case "$1" in
+    queue) exit 1;;
+    session-message) IFS= read -r notice; echo "$notice" >> "$HOME/frames"; echo '{"status":"accepted"}';;
+    *) exit 2;;
+esac
+"#;
+    for host in ["muse", "codex"] {
+        let fixture = Test::new(host, script);
+        file(&fixture.dir.join("task-reply"), "yes", 0o600);
+        fixture.wait_for_turns();
+        let frames = fs::read_to_string(fixture.dir.join("frames")).unwrap();
+        assert_eq!(frames.matches(INBOX).count(), 2);
+        assert!(frames.contains(FIRST) && frames.contains(SECOND));
+        assert!(!frames.contains("UNTRUSTED"));
+        for name in ["reads", "acks", "replies"] {
+            assert!(!fixture.dir.join(name).exists(), "{name}");
+        }
     }
 }
 

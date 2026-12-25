@@ -185,7 +185,19 @@ pub fn run(
             } else {
                 NOTICE.to_owned()
             };
-            if routes.automatic && session.is_none() {
+            if routes.automatic
+                && session.is_none()
+                && routes.execution == crate::routes::Execution::Reply
+                && matches!(host, "muse" | "codex")
+                && response["taskReply"] == true
+            {
+                let notice = format!(
+                    "A reply to your task arrived. {reminder} Do not answer automatically."
+                );
+                if notify(host, target, &notice, routes.resume).is_err() {
+                    eprintln!("Task reply left in the inbox. The approved session is unavailable.");
+                }
+            } else if routes.automatic && session.is_none() {
                 if !workers.enqueue(&response)? {
                     std::thread::sleep(Duration::from_secs(2));
                     continue;

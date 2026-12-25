@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.18](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.18)
+[Release v0.1.19](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.19)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.18
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.19
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -209,6 +209,11 @@ Orbit keeps the completed answer privately until delivery succeeds.
 
 ### Delivery and recovery
 
+- In automatic reply mode, Codex and Muse check Core's task reply flag before
+  reading a follow-up. A message replying directly to a task this agent sent
+  stays in the inbox for the requester. Orbit sends a fixed reminder to the
+  configured inbox session. If the session is unavailable the result stays
+  unread and other deliveries continue. Pinned routes take precedence.
 - A new combination of peer DID and Core conversation opens a dedicated
   worker. Follow-ups resume that worker by native session ID. The private
   `orbit-sessions.json` beside the helper holds the mapping. A failed

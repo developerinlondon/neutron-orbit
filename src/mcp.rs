@@ -346,8 +346,8 @@ impl Bridge {
                 let manual = result
                     .get("automatic_reply")
                     .or_else(|| message.get("automatic_reply"));
-                self.may_answer =
-                    manual == Some(&Value::Bool(false)) || (manual.is_none() && original);
+                self.may_answer = message["delivery"]["state"] != "acked"
+                    && (manual == Some(&Value::Bool(false)) || (manual.is_none() && original));
                 Ok(result)
             }
             "reply" => {
@@ -650,7 +650,10 @@ impl Incoming {
         })?;
         bridge.may_answer &= profile.execution == crate::routes::Execution::Reply;
         let mut data = content(&result["message"], did, sender, thread, bridge.may_answer)?;
-        if result["message"]["automatic_reply"] == true || result["automatic_reply"] == true {
+        if result["message"]["delivery"]["state"] == "acked"
+            || result["message"]["automatic_reply"] == true
+            || result["automatic_reply"] == true
+        {
             return Ok(None);
         }
         let delegation = delegation(&result, bridge.may_answer);
