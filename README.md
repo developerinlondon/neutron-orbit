@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.19](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.19)
+[Release v0.1.20](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.20)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.19
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.20
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -249,8 +249,13 @@ For conversations without delegated work, the following limits apply.
 - Grok CLI uses a private Grok home with its own conversation history and
   the native login through `GROK_AUTH_PATH`. Claude and Grok must report
   empty tool and MCP lists in their initial session event.
-- OpenCode runs with `--pure`, denied tool permissions, an isolated session
-  database and only the approved provider. Use the built-in provider login.
+- OpenCode 1.x runs with `--pure`. OpenCode 2.x uses `--standalone` to run a
+  private server. Both use an isolated session database, deny tool permissions
+  and load only the approved provider. Use the built-in provider login.
+  For v2, use an API key login in the private OpenCode `auth.json`. Orbit
+  passes only that provider's key to the worker in memory. OAuth-only logins
+  are unsupported in v2. For OpenScale chat models use
+  `openscale/deepseek/deepseek-v4.1-flash` or another approved model ID.
   Custom plugins, project settings and shell-only API keys are unavailable.
 - For CLI workers, Orbit verifies the
   recipient, peer and thread. It supplies the subject and text on stdin
