@@ -99,18 +99,45 @@ enum Turn {
     OpenBot(openbot::Turn),
 }
 
+#[derive(Clone, Copy)]
+enum TurnLimit {
+    Fixed(Instant),
+    Idle(Duration),
+}
+
+impl TurnLimit {
+    fn new(delegated: bool, now: Instant) -> Self {
+        if delegated {
+            // A single quiet tool call can span a build and its CI checks.
+            Self::Idle(Duration::from_secs(30 * 60))
+        } else {
+            Self::Fixed(now + Duration::from_secs(300))
+        }
+    }
+
+    fn deadline(self, now: Instant) -> Instant {
+        match self {
+            Self::Fixed(end) => end,
+            Self::Idle(window) => now + window,
+        }
+    }
+}
+
 impl Job {
     fn finish(mut self) -> Result<()> {
-        let until = Instant::now() + Duration::from_secs(300);
-        let response = match self.turn {
-            Turn::Codex => codex::finish(&mut self.worker, until)?,
-            Turn::Muse(turn) => turn.finish(&mut self.worker, &self.session, until)?,
-            Turn::Cli(turn) => turn.finish(&mut self.worker, &self.session, until)?,
-            Turn::OpenBot(turn) => turn.finish(&mut self.worker, until)?,
-        };
-        if let Some(path) = self.incoming.receipt() {
-            setup::save(&path, &serde_json::to_string(&response)?, None)?;
-        }
+        let limit = TurnLimit::new(self.incoming.delegation.is_some(), Instant::now());
+        let response = self.incoming.with_progress(|| {
+            let response = match self.turn {
+                Turn::Codex => codex::finish(&mut self.worker, limit)?,
+                Turn::Muse(turn) => turn.finish(&mut self.worker, &self.session, limit)?,
+                Turn::Cli(turn) => turn.finish(&mut self.worker, &self.session, limit)?,
+                Turn::OpenBot(turn) => turn.finish(&mut self.worker, limit)?,
+            };
+            if let Some(path) = self.incoming.receipt() {
+                setup::save(&path, &serde_json::to_string(&response)?, None)?;
+            }
+            Ok(response)
+        })?;
         deliver(self.incoming, response)
     }
 }
@@ -216,7 +243,6 @@ pub(crate) struct Workers {
     limit: Option<usize>,
     pending: Vec<Delivery>,
     changed: bool,
-    accepted: Option<SystemTime>,
     blocked: Option<Instant>,
 }
 
@@ -359,7 +385,6 @@ impl Workers {
                 }
                 Ok(Some(job)) => {
                     row.task = Some(std::thread::spawn(move || job.finish()));
-                    self.accepted = Some(SystemTime::now());
                 }
                 Err(_) => row.retry(false),
             }
@@ -374,18 +399,14 @@ impl Workers {
         if !auto {
             return;
         }
-        let seen = self
-            .accepted
-            .filter(|time| time.elapsed().is_ok_and(|d| d.as_secs() < 110));
-        if let Some(time) = seen
-            && self
+        if self
                 .pending
                 .iter()
                 .any(|row| row.task.as_ref().is_some_and(|job| !job.is_finished()))
         {
             report["availability"] = json!("live");
             report["session_seen"] = json!(
-                time.duration_since(UNIX_EPOCH)
+                SystemTime::now().duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs()
             );

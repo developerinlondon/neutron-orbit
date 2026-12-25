@@ -586,10 +586,11 @@ pub(crate) fn openbot(target: &str, did: &str, dir: &Path) -> Result<(Profile, S
 }
 
 // Automatic workers have no inbox tools. Orbit alone reads the assigned
-// envelope and can carry out one narrowly validated reply after it exits.
+// envelope and sends fixed progress notices separately from the final reply.
 pub(crate) struct Incoming {
     profile: Profile,
     bridge: Bridge,
+    progress: bool,
     pub(crate) delegation: Option<String>,
 }
 
@@ -666,10 +667,49 @@ impl Incoming {
             Self {
                 profile,
                 bridge,
+                progress: delegation.is_some() && result["message"]["orbit_progress"] == true,
                 delegation,
             },
             data,
         )))
+    }
+
+    pub(crate) fn with_progress<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.progress {
+            return work();
+        }
+        std::thread::scope(|scope| {
+            let (stop, done) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                let start = Instant::now();
+                for minute in [0, 5, 15, 30, 60, 120, 240, 480, 960] {
+                    let delay = Duration::from_secs(minute * 60).saturating_sub(start.elapsed());
+                    if !matches!(done.recv_timeout(delay), Err(mpsc::RecvTimeoutError::Timeout)) {
+                        break;
+                    }
+                    if self.progress_notice(minute).is_err() {
+                        eprintln!("Orbit could not deliver a progress notice. Work continues.");
+                    }
+                }
+            });
+            let result = work();
+            drop(stop);
+            result
+        })
+    }
+
+    fn progress_notice(&self, minute: u64) -> Result<()> {
+        let id = self.bridge.message.as_deref().context("missing message")?;
+        let body = if minute == 0 {
+            "I received your request and started working on it.".to_owned()
+        } else {
+            format!("Work is still underway after {minute} minutes. I’ll send the result here.")
+        };
+        let args = json!({"id":id, "kind":"notification", "body":body,
+            "idempotency_key":format!("orbit-progress-{id}-{minute}")});
+        let result = self.profile.call("reply", &args)?;
+        ensure!(result["id"].as_str().is_some_and(ulid), "missing notice id");
+        Ok(())
     }
 
     pub(crate) fn reply(mut self, body: &str, review: bool) -> Result<()> {

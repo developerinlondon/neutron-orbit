@@ -235,10 +235,10 @@ impl Turn {
         self,
         worker: &mut Process,
         session: &str,
-        until: Instant,
+        limit: super::TurnLimit,
     ) -> Result<Intent> {
         loop {
-            let frame = worker.next(until)?;
+            let frame = worker.next(limit.deadline(Instant::now()))?;
             if let Some(response) = terminal(&frame, session, &self.command)? {
                 worker.finish()?;
                 self.settings.check()?;

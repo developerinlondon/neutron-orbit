@@ -488,11 +488,11 @@ impl Turn {
         mut self,
         worker: &mut Process,
         id: &str,
-        until: Instant,
+        limit: super::TurnLimit,
     ) -> Result<Intent> {
         let mut text = String::new();
         loop {
-            let frame = worker.next(until)?;
+            let frame = worker.next(limit.deadline(Instant::now()))?;
             if let Some(result) = self.finish_frame(&frame, id, &mut text)? {
                 worker.finish()?;
                 return Ok(result);
