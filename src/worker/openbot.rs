@@ -70,7 +70,11 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    pub(super) fn finish(mut self, worker: &mut Process, limit: super::TurnLimit) -> Result<Intent> {
+    pub(super) fn finish(
+        mut self,
+        worker: &mut Process,
+        limit: super::TurnLimit,
+    ) -> Result<Intent> {
         loop {
             let response = self.client.call(
                 worker,

@@ -400,13 +400,14 @@ impl Workers {
             return;
         }
         if self
-                .pending
-                .iter()
-                .any(|row| row.task.as_ref().is_some_and(|job| !job.is_finished()))
+            .pending
+            .iter()
+            .any(|row| row.task.as_ref().is_some_and(|job| !job.is_finished()))
         {
             report["availability"] = json!("live");
             report["session_seen"] = json!(
-                SystemTime::now().duration_since(UNIX_EPOCH)
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs()
             );
@@ -511,6 +512,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_delegated_turns_renew_their_deadline_on_worker_activity() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(301);
+        let fixed = TurnLimit::new(false, start);
+        assert!(fixed.deadline(later) < later);
+        let delegated = TurnLimit::new(true, start);
+        assert!(delegated.deadline(start) > later);
+        assert!(delegated.deadline(later) > delegated.deadline(start));
+        assert_eq!(delegated.deadline(later) - later, Duration::from_secs(1800));
+    }
+
+    #[test]
     fn never_reuses_a_different_identity_peer_or_conversation() {
         let host = "codex";
         let did = "did:key:zAgent";
@@ -554,6 +567,10 @@ mod tests {
         };
         let (first, job) = block();
         workers.pending[0].task = Some(job);
+        let mut report = json!({});
+        workers.report("codex", true, &mut report);
+        assert_eq!(report["availability"], "live");
+        assert!(report["session_seen"].is_u64());
         assert_eq!(workers.next_ready(), Some(2));
         let (other, job) = block();
         workers.pending[2].task = Some(job);

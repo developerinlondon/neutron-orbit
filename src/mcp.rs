@@ -94,11 +94,15 @@ impl Profile {
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.call_with_timeout(name, args, Duration::from_secs(95))
+    }
+
+    fn call_with_timeout(&self, name: &str, args: &Value, timeout: Duration) -> Result<Value> {
         let guard = File::open(self.config.parent().context("no configuration")?)?;
         guard.try_lock_shared()?;
         self.unchanged()?;
         let mut me = self
-            .invoke("whoami", &json!({}))
+            .invoke("whoami", &json!({}), timeout)
             .context("identity unavailable")?;
         self.unchanged()?;
         ensure!(me["did"] == self.did, "wrong local identity");
@@ -124,7 +128,9 @@ impl Profile {
                 });
             return Ok(me);
         }
-        let result = self.invoke(name, args).context("tool unavailable")?;
+        let result = self
+            .invoke(name, args, timeout)
+            .context("tool unavailable")?;
         self.unchanged()?;
         if name == "catalog" && args["category"] == "tools" {
             ensure!(result["did"] == self.did, "wrong catalog identity");
@@ -132,7 +138,7 @@ impl Profile {
         Ok(result)
     }
 
-    fn invoke(&self, name: &str, args: &Value) -> Option<Value> {
+    fn invoke(&self, name: &str, args: &Value, timeout: Duration) -> Option<Value> {
         let mut child = Command::new(&self.helper)
             .args(["call", name, "-"])
             .env_clear()
@@ -152,7 +158,7 @@ impl Profile {
         let payload = serde_json::to_vec(args).ok()?;
         // Bound both directions, including a helper that stops draining stdin.
         let (sender, receiver) = mpsc::sync_channel(1);
-        let deadline = Instant::now() + Duration::from_secs(95);
+        let deadline = Instant::now() + timeout;
         std::thread::spawn(move || {
             let _ = sender.send(exchange(input, output, &payload));
         });
@@ -604,6 +610,25 @@ fn delegation(result: &Value, may_answer: bool) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn progress_updates(
+    done: mpsc::Receiver<()>,
+    elapsed: impl Fn() -> Duration,
+    mut notify: impl FnMut(u64) -> Result<()>,
+) {
+    for minute in [0, 5, 15, 30, 60, 120, 240, 480, 960] {
+        let delay = Duration::from_secs(minute * 60).saturating_sub(elapsed());
+        if !matches!(
+            done.recv_timeout(delay),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            break;
+        }
+        if notify(minute).is_err() {
+            eprintln!("Orbit could not deliver a progress notice. Work continues.");
+        }
+    }
+}
+
 impl Incoming {
     pub(crate) fn receipt(&self) -> Option<PathBuf> {
         self.delegation.as_ref()?;
@@ -680,17 +705,9 @@ impl Incoming {
         }
         std::thread::scope(|scope| {
             let (stop, done) = mpsc::channel::<()>();
+            let start = Instant::now();
             scope.spawn(move || {
-                let start = Instant::now();
-                for minute in [0, 5, 15, 30, 60, 120, 240, 480, 960] {
-                    let delay = Duration::from_secs(minute * 60).saturating_sub(start.elapsed());
-                    if !matches!(done.recv_timeout(delay), Err(mpsc::RecvTimeoutError::Timeout)) {
-                        break;
-                    }
-                    if self.progress_notice(minute).is_err() {
-                        eprintln!("Orbit could not deliver a progress notice. Work continues.");
-                    }
-                }
+                progress_updates(done, || start.elapsed(), |m| self.progress_notice(m))
             });
             let result = work();
             drop(stop);
@@ -707,7 +724,10 @@ impl Incoming {
         };
         let args = json!({"id":id, "kind":"notification", "body":body,
             "idempotency_key":format!("orbit-progress-{id}-{minute}")});
-        let result = self.profile.call("reply", &args)?;
+        // Join before final delivery so a slow notice cannot arrive after the answer.
+        let result = self
+            .profile
+            .call_with_timeout("reply", &args, Duration::from_secs(5))?;
         ensure!(result["id"].as_str().is_some_and(ulid), "missing notice id");
         Ok(())
     }
