@@ -71,6 +71,11 @@ fn workspace(scope: &Scope<'_>, event: &Value) -> Result<PathBuf> {
 }
 
 fn claude(cmd: &mut Command, home: &Path, delegated: bool) {
+    // Claude Code looks up its macOS Keychain account by USER.
+    #[cfg(target_os = "macos")]
+    if let Some(user) = env::var_os("USER").filter(|user| !user.is_empty()) {
+        cmd.env("USER", user);
+    }
     // Safe mode skips customisations and hooks while retaining native tools.
     cmd.env("HOME", home)
         .env("DISABLE_AUTOUPDATER", "1")

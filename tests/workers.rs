@@ -120,6 +120,8 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         Command::new(env!("CARGO_BIN_EXE_neutron-orbit"))
             .env_clear()
             .env("HOME", &self.dir)
+            .env("USER", "orbit-fixture")
+            .env("LOGNAME", "different-login")
             .env("EXAMPLE_SECRET", "must never reach a Muse worker")
             .env("PATH", &self.dir)
             .arg("serve")
@@ -402,6 +404,9 @@ while [{events}"#
 
 const NATIVE: &str = r#"#!/bin/sh
 root=${0%/*}
+if [ "$1" = --print ] && [ "$(/usr/bin/uname -s)" = Darwin ]; then
+    [ "$USER" = orbit-fixture ] && [ -z "$LOGNAME" ] || exit 16
+fi
 if [ "$1" = --version ]; then
     [ "$HOME" -ef "$PWD" ] && [ -z "$EXAMPLE_SECRET" ] || exit 14
     echo 1.17.18
