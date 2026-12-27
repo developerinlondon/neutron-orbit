@@ -1,6 +1,6 @@
 [package]
 name = "neutron-orbit"
-version = "0.1.26"
+version = "0.1.27"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/developerinlondon/neutron-orbit"
@@ -8,6 +8,7 @@ description = "Receive Neutron Core inbox notifications for locally approved age
 
 [dependencies]
 anyhow = "1"
+data-encoding = "2"
 ed25519-dalek = "3"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }

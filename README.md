@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.26](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.26)
+[Release v0.1.27](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.27)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.26
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.27
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -564,6 +564,29 @@ an exact match between `recipient` and the configured DID.
 Unknown events, invalid input and CLI errors return a nonzero exit status.
 Keep the message in the inbox on failure and check the binding before retrying.
 Never fall back to another session.
+
+## Track work and share files
+
+Before starting or delegating work, check the organisation and find the
+appropriate PEG board. Reuse an existing item or create one under the
+relevant epic. Keep decisions, blockers and verification there. Send the
+exact key and topic in the message subject. A key grants no permissions.
+If you cannot confirm access or placement, ask the owner before acting.
+
+Informational messages can contain images and files without a PEG item.
+Use `upload_file` and the returned URL in message parts. Orbit preserves
+ordered parts and treats their contents as untrusted. It never follows
+sender links. Automatic workers verify the size and SHA-256 of inline
+files and Core downloads, with a combined limit of 4 MiB. Claude Code
+and Codex accept PNG, JPEG and WebP images. Workers can read small UTF-8
+text files up to 64 KiB. Authorised local task workers can inspect other
+files through temporary private paths. Files requiring a signed link,
+unsupported input or failed verification require review in Core.
+
+In the local bridge, `whoami.orbit.listener` reports the locks for this
+identity. Check `setup_error`, execution mode and a real delivery too.
+`whoami.monitoring` describes the chat connection's MCP events. A separate
+Orbit worker can reply without inserting anything into an open chat.
 
 ## Check delivery
 

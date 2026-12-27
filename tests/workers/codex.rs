@@ -2,7 +2,7 @@ use super::*;
 
 // Require the second input before producing a result. A serialized worker
 // cannot accidentally pass the steering test by racing the inbox listener.
-const SERVER: &str = r#"#!/bin/sh
+pub(super) const SERVER: &str = r#"#!/bin/sh
 [ "$*" = "app-server --stdio" ] || exit 1
 sid=0198f0ab-9999-7000-8000-0000000000df
 IFS= read -r line || exit 2

@@ -63,15 +63,22 @@ pub(super) struct Stream {
     slot: Arc<Mutex<Option<Slot>>>,
 }
 
-fn frame(session: &str, data: &Value, uuid: &str) -> String {
+fn frame(session: &str, data: &Value, uuid: &str, incoming: &Incoming) -> String {
+    let content = if incoming.attachments.images.is_empty() {
+        Value::String(prompt(data))
+    } else {
+        let mut blocks = vec![json!({"type":"text","text":prompt(data)})];
+        blocks.extend(incoming.attachments.images.iter().map(|(mime,bytes)|json!({"type":"image","source":{"type":"base64","media_type":mime,"data":bytes}})));
+        Value::Array(blocks)
+    };
     json!({"type":"user","uuid":uuid,"session_id":session,"parent_tool_use_id":null,
-        "message":{"role":"user","content":prompt(data)}})
+        "message":{"role":"user","content":content}})
     .to_string()
 }
 
 impl Stream {
     pub fn start(pipe: ChildStdin, session: &str, incoming: &Incoming, data: &Value) -> Self {
-        let first = frame(session, data, &Uuid::new_v4().to_string());
+        let first = frame(session, data, &Uuid::new_v4().to_string(), incoming);
         Self::open(pipe, session, incoming, Some(first), None)
     }
 
@@ -115,7 +122,8 @@ impl Stream {
         if self.slot.lock().is_ok_and(|s| s.is_none()) {
             return Ok(());
         }
-        let Some((incoming, data)) = Incoming::read_scoped(self.profile, did, event)? else {
+        let Some((mut incoming, mut data)) = Incoming::read_scoped(self.profile, did, event)?
+        else {
             return Ok(());
         };
         if data["may_reply"] != true
@@ -126,11 +134,12 @@ impl Stream {
         {
             return Ok(());
         }
+        incoming.prepare_parts(&mut data)?;
         incoming.unchanged()?;
         let uuid = Uuid::new_v4().to_string();
         let line = match self.codex_turn {
-            Some(turn) => super::server::steer(&self.session, &turn, &data, &uuid),
-            None => frame(&self.session, &data, &uuid),
+            Some(turn) => super::server::steer(&self.session, &turn, &data, &uuid, &incoming),
+            None => frame(&self.session, &data, &uuid, &incoming),
         };
         if let Ok(mut state) = self.slot.lock()
             && let Some(slot) = state.as_mut()

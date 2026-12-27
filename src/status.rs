@@ -91,7 +91,28 @@ fn update(home: &Path, owner: u32) -> Result<String> {
 
 fn snapshot() -> Result<Value> {
     let home = std::env::var_os("HOME").context("missing home")?;
-    let home = Path::new(&home);
+    snapshot_at(Path::new(&home))
+}
+
+pub(crate) fn for_agent(home: &Path, did: &str) -> Value {
+    let Ok(state) = snapshot_at(home) else {
+        return json!({"listener":"unavailable"});
+    };
+    let Some(row) = state["agents"]
+        .as_array()
+        .and_then(|agents| agents.iter().find(|row| row["did"] == did))
+    else {
+        return json!({"listener":"unavailable"});
+    };
+    let listener = match (state["state"].as_str(), row["listener_lock"].as_str()) {
+        (Some("running"), Some("held")) => "running",
+        (Some("offline"), _) | (_, Some("free" | "missing")) => "offline",
+        _ => "unavailable",
+    };
+    json!({"listener":listener,"execution":row["execution"],"auto_sessions":row["auto_sessions"],"setup_error":row["setup_error"]})
+}
+
+fn snapshot_at(home: &Path) -> Result<Value> {
     ensure!(home.is_absolute(), "invalid home");
     let owner = fs::metadata(home)?.uid();
     let dir = home.join(".config/neutron-orbit");
