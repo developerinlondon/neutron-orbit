@@ -444,14 +444,32 @@ impl Workers {
             return Ok(workers);
         };
         let saved: Value = serde_json::from_str(&text)?;
-        workers.login_required = saved["binding"] == *binding && saved["login_required"] == true;
+        let same_binding = saved["binding"] == *binding;
+        workers.login_required = same_binding && saved["login_required"] == true;
         let rows = saved["events"]
             .as_array()
             .context("missing pending deliveries")?;
+        // A new harness session for the same agent changes only the binding
+        // target. Its pending deliveries still belong to this agent, so adopt
+        // them under the current binding instead of wedging the listener.
+        let saved_parts = saved["binding"].as_array();
+        let binding_parts = binding.as_array();
+        let same_agent = match (saved_parts, binding_parts) {
+            (Some(saved), Some(current)) => {
+                saved.len() == 3
+                    && current.len() == 3
+                    && saved[0] == current[0]
+                    && saved[1] == current[1]
+            }
+            _ => false,
+        };
         ensure!(
-            rows.len() <= MAX_PENDING && (rows.is_empty() || saved["binding"] == *binding),
+            rows.len() <= MAX_PENDING && (rows.is_empty() || same_binding || same_agent),
             "pending deliveries belong to another binding"
         );
+        if !rows.is_empty() && !same_binding {
+            workers.changed = true;
+        }
         let committed = after.clone();
         for row in rows {
             let delivery = Delivery::restore(row)?;
@@ -935,6 +953,50 @@ mod tests {
         assert!(done.checkpoint(None));
         done.persist(&dir, &binding).unwrap();
         assert!(!fs::read_to_string(path).unwrap().contains("messageId"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_adopts_pending_when_only_the_session_target_changes() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let routes = routes::Routes::parse("muse", &json!({"auto_sessions":true})).unwrap();
+        let binding = json!([
+            "did:web:neutroncore.ai:org_example:agent1",
+            "muse",
+            "session-one"
+        ]);
+        let rebound = json!([
+            "did:web:neutroncore.ai:org_example:agent1",
+            "muse",
+            "session-two"
+        ]);
+        let mut workers = Workers::default();
+        workers.enqueue(&event(1, 1)).unwrap();
+        workers.persist(&dir, &binding).unwrap();
+
+        // A different agent (or host) must still be rejected.
+        let mut after = None;
+        let other_agent = json!([
+            "did:web:neutroncore.ai:org_example:agent2",
+            "muse",
+            "session-two"
+        ]);
+        assert!(Workers::restore(&dir, &other_agent, &routes, &mut after).is_err());
+
+        // Same agent, new session target: pending deliveries are adopted.
+        let mut adopted = Workers::restore(&dir, &rebound, &routes, &mut after).unwrap();
+        assert_eq!(adopted.next_ready(), Some(0));
+        assert_eq!(after.as_deref(), event(1, 1)["messageId"].as_str());
+        adopted.persist(&dir, &rebound).unwrap();
+        let saved: Value = serde_json::from_str(
+            &setup::read(&dir.join("orbit-pending.json"), true)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["binding"], rebound);
+        assert_eq!(saved["events"].as_array().unwrap().len(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 }
