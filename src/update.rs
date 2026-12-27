@@ -1,3 +1,4 @@
+mod events;
 mod release;
 
 use crate::setup;
@@ -217,25 +218,34 @@ impl Install {
     }
 
     pub fn wait(&self) {
-        let mut delay = if self.state().is_ok_and(|s| status(&s) == "rollback") {
-            6 * 3600
-        } else {
-            60
-        };
+        if self.state().is_ok_and(|s| status(&s) == "rollback") {
+            // Avoid an immediate reinstall loop after a failed trial start.
+            std::thread::sleep(Duration::from_secs(6 * 3600));
+        }
+        let mut delay = 1;
         loop {
-            let jitter = Uuid::new_v4().as_u64_pair().0 % 300;
-            std::thread::sleep(Duration::from_secs(delay + jitter));
-            delay = 6 * 3600;
-            match now().and_then(|time| release::check(self.id, time)) {
-                Ok(Decision::Idle(state)) => {
-                    let _ = self.record(json!({"state":state}));
+            let started = std::time::Instant::now();
+            if events::subscribe(|| match release::check(self.id, now()?)? {
+                Decision::Idle(state) => {
+                    self.record(json!({"state":state}))?;
+                    Ok(false)
                 }
-                Ok(Decision::Install(offer)) if self.stage(&offer).is_ok() => return,
-                _ => {
-                    let _ = self.record(json!({"state":"failed"}));
-                    eprintln!("Orbit update unavailable. Retrying later.");
+                Decision::Install(offer) => {
+                    self.stage(&offer)?;
+                    Ok(true)
                 }
+            })
+            .is_ok()
+            {
+                return;
             }
+            let _ = self.record(json!({"state":"failed"}));
+            if started.elapsed() >= Duration::from_secs(60) {
+                delay = 1;
+            }
+            let jitter = Uuid::new_v4().as_u64_pair().0 % 1000;
+            std::thread::sleep(Duration::from_millis(delay * 1000 + jitter));
+            delay = (delay * 2).min(60);
         }
     }
 
