@@ -64,6 +64,20 @@ fn notice(path: &Path, owner: u32, agent: &Binding) -> Result<(&'static str, Opt
     Ok(("recorded", Some(age)))
 }
 
+fn login_required(profile: &Path, owner: u32, agent: &Binding) -> Result<bool> {
+    if agent.host != "claude" || !agent.routes.automatic {
+        return Ok(false);
+    }
+    let Some(file) = private(&profile.join("orbit-pending.json"), owner)? else {
+        return Ok(false);
+    };
+    let state = document(&file, 1024 * 1024)?;
+    Ok(
+        state["binding"] == json!([agent.did, agent.host, agent.target])
+            && state["login_required"] == true,
+    )
+}
+
 fn update(home: &Path, owner: u32) -> Result<String> {
     if !crate::setup::user_service(home)? {
         return Ok("managed".to_string());
@@ -97,13 +111,17 @@ fn snapshot() -> Result<Value> {
         let profile = agent.helper.parent().context("missing profile")?;
         let (notification, age) =
             notice(&profile.join("orbit.json"), owner, &agent).unwrap_or(("unavailable", None));
-        agents.push(json!({
+        let mut row = json!({
             "did":agent.did,"host":agent.host,"route_count":agent.routes.count(),
             "auto_sessions":agent.routes.automatic,
             "execution":agent.routes.execution.name(),
             "listener_lock":lock(&profile.join("orbit.lock"),owner),
             "notification":notification,"last_notification_age_seconds":age,
-        }));
+        });
+        if login_required(profile, owner, &agent).unwrap_or(false) {
+            row["setup_error"] = json!("not_logged_in");
+        }
+        agents.push(row);
     }
     Ok(json!({
       "machine":{"id":config["id"],"name":config["name"]},
@@ -160,6 +178,12 @@ fn display(status: &Value, mut out: impl Write) -> Result<()> {
                 },
                 row["listener_lock"].as_str().unwrap_or_default()
             )?;
+            if row["setup_error"] == "not_logged_in" {
+                writeln!(
+                    out,
+                    "    Setup error · Claude Code is not logged in. Run /login in Claude Code."
+                )?;
+            }
         }
     }
     writeln!(

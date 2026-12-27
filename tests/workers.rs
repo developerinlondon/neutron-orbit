@@ -120,6 +120,8 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         Command::new(env!("CARGO_BIN_EXE_neutron-orbit"))
             .env_clear()
             .env("HOME", &self.dir)
+            .env("USER", "orbit-fixture")
+            .env("LOGNAME", "different-login")
             .env("EXAMPLE_SECRET", "must never reach a Muse worker")
             .env("PATH", &self.dir)
             .arg("serve")
@@ -402,6 +404,9 @@ while [{events}"#
 
 const NATIVE: &str = r#"#!/bin/sh
 root=${0%/*}
+if [ "$1" = --print ] && [ "$(/usr/bin/uname -s)" = Darwin ]; then
+    [ "$USER" = orbit-fixture ] && [ -z "$LOGNAME" ] || exit 16
+fi
 if [ "$1" = --version ]; then
     [ "$HOME" -ef "$PWD" ] && [ -z "$EXAMPLE_SECRET" ] || exit 14
     echo 1.17.18
@@ -523,6 +528,83 @@ fn opencode_v2_resumes_in_a_private_server_without_granting_tools() {
         0o600,
     );
     f.run();
+}
+
+#[test]
+fn claude_login_errors_set_status_and_notify_only_eligible_senders() {
+    let failed = NATIVE.replace(
+        r#""is_error":false,"result":"{\"action\":\"reply\",\"body\":\"hello\"}""#,
+        r#""is_error":true,"result":"Not logged in · Please run /login","detail":"PRIVATE""#,
+    );
+    for mode in ["reply", "read-only", "delegated", "recovered"] {
+        let script = match mode {
+            "delegated" => r#"#!/bin/sh
+echo attempt >> "$HOME/frames"
+echo '{"type":"error","message":"Not logged in","detail":"PRIVATE"}'
+exit 1
+"#.to_owned(),
+            "recovered" => failed.replace(
+                "for tick in",
+                r#"if [ "$first" = 0 ]; then
+    printf '%s\n' '{"type":"result","subtype":"success","session_id":"'"$sid"'","is_error":false,"result":"{\"action\":\"silent\"}"}'
+    exit 0
+fi
+for tick in"#,
+            ),
+            _ => failed.clone(),
+        };
+        let f = Test::new("claude", &script);
+        if mode == "delegated" {
+            f.enable_delegation();
+        } else if mode == "read-only" {
+            let mut config: Value = serde_json::from_slice(&fs::read(&f.config).unwrap()).unwrap();
+            config["agents"][0]["execution"] = json!(mode);
+            file(&f.config, &config.to_string(), 0o600);
+        }
+        f.wait_for_turns();
+        let status = |args: &[&str]| {
+            let output = Command::new(env!("CARGO_BIN_EXE_neutron-orbit"))
+                .env_clear()
+                .env("HOME", &f.dir)
+                .arg("status")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(!text.contains("PRIVATE"));
+            text
+        };
+        let state: Value = serde_json::from_str(&status(&["--json"])).unwrap();
+        assert_eq!(
+            state["agents"][0]["setup_error"] == "not_logged_in",
+            mode != "recovered"
+        );
+        assert_eq!(status(&[]).contains("/login"), mode != "recovered");
+        assert_eq!(
+            fs::read_to_string(f.dir.join("frames"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        assert!(!f.dir.join("acks").exists());
+        let replies = fs::read_to_string(f.dir.join("replies")).unwrap_or_default();
+        assert_eq!(
+            replies.lines().count(),
+            match mode {
+                "read-only" => 0,
+                "recovered" => 1,
+                _ => 2,
+            }
+        );
+        for (line, id) in replies.lines().zip([FIRST, SECOND]) {
+            let reply: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["input_required"], true);
+            assert!(line.contains("not logged in") && !line.contains("PRIVATE"));
+        }
+    }
 }
 
 #[test]

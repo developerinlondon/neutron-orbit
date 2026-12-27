@@ -71,6 +71,11 @@ fn workspace(scope: &Scope<'_>, event: &Value) -> Result<PathBuf> {
 }
 
 fn claude(cmd: &mut Command, home: &Path, delegated: bool) {
+    // Claude Code looks up its macOS Keychain account by USER.
+    #[cfg(target_os = "macos")]
+    if let Some(user) = env::var_os("USER").filter(|user| !user.is_empty()) {
+        cmd.env("USER", user);
+    }
     // Safe mode skips customisations and hooks while retaining native tools.
     cmd.env("HOME", home)
         .env("DISABLE_AUTOUPDATER", "1")
@@ -277,6 +282,7 @@ fn opencode(
 pub(super) enum Turn {
     Messages {
         delegated: bool,
+        claude: bool,
     },
     OpenCode {
         delegated: bool,
@@ -374,6 +380,36 @@ pub(super) fn wake(
     }))
 }
 
+#[derive(Debug)]
+pub(super) struct LoginRequired;
+
+impl std::fmt::Display for LoginRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Claude Code is not logged in")
+    }
+}
+
+impl std::error::Error for LoginRequired {}
+
+fn login_error(frame: &Value) -> bool {
+    let diagnostic = |text: &Value| {
+        text.as_str().is_some_and(|s| {
+            matches!(
+                s.trim(),
+                "Not logged in" | "Not logged in · Please run /login"
+            )
+        })
+    };
+    match frame["type"].as_str() {
+        Some("result") => frame["is_error"] == true && diagnostic(&frame["result"]),
+        Some("assistant") if frame["error"] == "authentication_failed" => {
+            diagnostic(&frame["message"]["content"][0]["text"])
+        }
+        Some("error") => diagnostic(&frame["message"]) || diagnostic(&frame["error"]["message"]),
+        _ => false,
+    }
+}
+
 impl Turn {
     fn start(
         host: &str,
@@ -381,6 +417,14 @@ impl Turn {
         expected: Option<&str>,
         delegated: bool,
     ) -> Result<(Self, String)> {
+        if host == "claude"
+            && login_error(frame)
+            && frame["session_id"]
+                .as_str()
+                .is_none_or(|id| Some(id) == expected)
+        {
+            return Err(LoginRequired.into());
+        }
         let (turn, key) = if host == "opencode" {
             let message = Some(open_code_step(frame)?);
             (Self::OpenCode { delegated, message }, "sessionID")
@@ -400,7 +444,13 @@ impl Turn {
                     && capabilities,
                 "unexpected CLI capabilities"
             );
-            (Self::Messages { delegated }, "session_id")
+            (
+                Self::Messages {
+                    delegated,
+                    claude: host == "claude",
+                },
+                "session_id",
+            )
         };
         let id = frame[key].as_str().context("missing native session")?;
         validate(host, id)?;
@@ -415,8 +465,11 @@ impl Turn {
         text: &mut String,
     ) -> Result<Option<Intent>> {
         match self {
-            Self::Messages { delegated } => {
+            Self::Messages { delegated, claude } => {
                 ensure!(frame["session_id"] == id, "unexpected worker session");
+                if *claude && login_error(frame) {
+                    return Err(LoginRequired.into());
+                }
                 match frame["type"].as_str() {
                     Some("rate_limit_event") => {}
                     // Tool output and intermediate assistant prose must never
@@ -519,6 +572,31 @@ fn open_code_step(frame: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_claude_error_for_the_expected_session_can_report_missing_login() {
+        let session = Uuid::new_v4().to_string();
+        let message = "Not logged in · Please run /login";
+        let mut frame = json!({"type":"assistant","session_id":session,
+            "message":{"content":[{"type":"text","text":message}]}});
+        assert!(!login_error(&frame));
+        frame["error"] = json!("authentication_failed");
+        let result = json!({"type":"result","subtype":"success","session_id":session,
+            "is_error":true,"result":message});
+        for error in [frame, result] {
+            let mut turn = Turn::Messages {
+                delegated: true,
+                claude: true,
+            };
+            let mut text = String::new();
+            assert!(matches!(turn.finish_frame(&error, &session, &mut text),
+                Err(e) if e.is::<LoginRequired>()));
+            assert!(matches!(turn.finish_frame(&error, "wrong", &mut text),
+                Err(e) if !e.is::<LoginRequired>()));
+            assert!(!matches!(Turn::start("grok", &error, Some(&session), true),
+                Err(e) if e.is::<LoginRequired>()));
+        }
+    }
 
     #[test]
     fn only_delegated_workers_use_native_permissions() {
