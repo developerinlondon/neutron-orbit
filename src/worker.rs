@@ -989,9 +989,12 @@ mod tests {
         assert_eq!(adopted.next_ready(), Some(0));
         assert_eq!(after.as_deref(), event(1, 1)["messageId"].as_str());
         adopted.persist(&dir, &rebound).unwrap();
-        let saved: Value =
-            serde_json::from_str(&setup::read(&dir.join("orbit-pending.json"), true).unwrap().unwrap())
-                .unwrap();
+        let saved: Value = serde_json::from_str(
+            &setup::read(&dir.join("orbit-pending.json"), true)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(saved["binding"], rebound);
         assert_eq!(saved["events"].as_array().unwrap().len(), 1);
         fs::remove_dir_all(dir).unwrap();

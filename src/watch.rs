@@ -198,41 +198,77 @@ pub fn run(
             } else {
                 NOTICE.to_owned()
             };
-            if routes.automatic
-                && session.is_none()
-                && routes.execution == crate::routes::Execution::Reply
-                && matches!(host, "muse" | "codex")
-                && response["taskReply"] == true
-            {
-                let notice = format!(
-                    "A reply to your task arrived. {reminder} Do not answer automatically."
-                );
-                if notify(host, target, &notice, routes.resume).is_err() {
-                    eprintln!("Task reply left in the inbox. The approved session is unavailable.");
-                }
-            } else if routes.automatic && session.is_none() {
-                if !workers.enqueue(&response)? {
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-            } else {
-                if workers.busy() {
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-                notify(host, session.unwrap_or(target), &reminder, routes.resume).context(
-                    if session.is_some() {
-                        "approved conversation session unavailable; cursor unchanged, no fallback"
-                    } else {
-                        "inbox unavailable; cursor unchanged"
-                    },
-                )?;
+            if !route_notice(
+                host,
+                target,
+                dir,
+                &routes,
+                session.as_deref(),
+                &mut workers,
+                &response,
+                &reminder,
+            )? {
+                continue;
             }
             after = Some(id.to_owned());
         } else if start.elapsed() < Duration::from_secs(1) {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
+}
+
+/// Route one inbox notice. Returns false when the caller should retry
+/// later without advancing the cursor (queue full or workers busy).
+#[allow(clippy::too_many_arguments)]
+fn route_notice(
+    host: &str,
+    target: &str,
+    dir: &std::path::Path,
+    routes: &crate::routes::Routes,
+    session: Option<&str>,
+    workers: &mut crate::worker::Workers,
+    response: &Value,
+    reminder: &str,
+) -> Result<bool> {
+    if routes.automatic
+        && session.is_none()
+        && routes.execution == crate::routes::Execution::Reply
+        && matches!(host, "muse" | "codex")
+        && response["taskReply"] == true
+    {
+        let notice =
+            format!("A reply to your task arrived. {reminder} Do not answer automatically.");
+        let woken = crate::notify_live(host, dir, &notice).is_ok_and(|count| count > 0);
+        if !woken && notify(host, target, &notice, routes.resume).is_err() {
+            eprintln!("Task reply left in the inbox. The approved session is unavailable.");
+        }
+        return Ok(true);
+    }
+    if routes.automatic && session.is_none() {
+        if !workers.enqueue(response)? {
+            std::thread::sleep(Duration::from_secs(2));
+            return Ok(false);
+        }
+        // Wake live interactive sessions too; they self-select from the notice.
+        if matches!(host, "muse" | "codex")
+            && let Err(error) = crate::notify_live(host, dir, reminder)
+        {
+            eprintln!("Could not wake live {host} sessions: {error}");
+        }
+        return Ok(true);
+    }
+    if workers.busy() {
+        std::thread::sleep(Duration::from_secs(2));
+        return Ok(false);
+    }
+    notify(host, session.unwrap_or(target), reminder, routes.resume).context(
+        if session.is_some() {
+            "approved conversation session unavailable; cursor unchanged, no fallback"
+        } else {
+            "inbox unavailable; cursor unchanged"
+        },
+    )?;
+    Ok(true)
 }
 
 // Keep one inbox request open. Completions and retry deadlines wake the
