@@ -18,9 +18,22 @@ impl Worker {
     }
 
     pub fn spawn(command: &mut Command) -> Result<Self> {
+        Self::launch(command.stderr(Stdio::null()))
+    }
+
+    pub fn spawn_with_stderr(command: &mut Command) -> Result<(Self, std::process::ChildStderr)> {
+        let mut worker = Self::launch(command.stderr(Stdio::piped()))?;
+        let stderr = worker
+            .child
+            .stderr
+            .take()
+            .context("missing worker diagnostics")?;
+        Ok((worker, stderr))
+    }
+
+    fn launch(command: &mut Command) -> Result<Self> {
         let mut child = command
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .spawn()
             .context("local worker unavailable")?;
         let mut output = BufReader::new(child.stdout.take().context("worker output missing")?);
@@ -59,16 +72,17 @@ impl Worker {
     }
 
     pub fn finish(&mut self) -> Result<()> {
+        ensure!(self.exit()?.success(), "worker did not exit successfully");
+        Ok(())
+    }
+
+    pub fn exit(&mut self) -> Result<std::process::ExitStatus> {
         self.child.stdin.take();
         let end = Instant::now() + std::time::Duration::from_secs(2);
         while Instant::now() < end && self.child.try_wait().is_ok_and(|s| s.is_none()) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        ensure!(
-            self.child.try_wait()?.is_some_and(|s| s.success()),
-            "worker did not exit successfully"
-        );
-        Ok(())
+        self.child.try_wait()?.context("worker did not exit")
     }
 }
 

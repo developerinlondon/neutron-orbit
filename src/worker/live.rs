@@ -1,5 +1,4 @@
-//! A single verified interjection can share a running Claude process.
-//! Keep both deliveries on disk until Claude confirms the input UUID.
+//! Keep both deliveries on disk until the running worker confirms the follow-up.
 use super::{Delivery, Intent, deliver, disposition, prompt};
 use crate::mcp::Incoming;
 use serde_json::{Value, json};
@@ -10,7 +9,7 @@ use uuid::Uuid;
 
 pub(super) struct Follow {
     id: String,
-    uuid: String,
+    pub(super) uuid: String,
     incoming: Incoming,
 }
 
@@ -58,6 +57,7 @@ struct Slot {
 #[derive(Clone)]
 pub(super) struct Stream {
     session: String,
+    codex_turn: Option<String>,
     grant: Option<String>,
     profile: Arc<crate::mcp::Profile>,
     slot: Arc<Mutex<Option<Slot>>>,
@@ -70,12 +70,26 @@ fn frame(session: &str, data: &Value, uuid: &str) -> String {
 }
 
 impl Stream {
-    pub fn start(mut pipe: ChildStdin, session: &str, incoming: &Incoming, data: &Value) -> Self {
+    pub fn start(pipe: ChildStdin, session: &str, incoming: &Incoming, data: &Value) -> Self {
         let first = frame(session, data, &Uuid::new_v4().to_string());
+        Self::open(pipe, session, incoming, Some(first), None)
+    }
+
+    pub fn codex(pipe: ChildStdin, session: &str, incoming: &Incoming, turn: &str) -> Self {
+        Self::open(pipe, session, incoming, None, Some(turn.into()))
+    }
+
+    fn open(
+        mut pipe: ChildStdin,
+        session: &str,
+        incoming: &Incoming,
+        first: Option<String>,
+        codex_turn: Option<String>,
+    ) -> Self {
         let (input, messages) = mpsc::channel::<String>();
         // A full pipe must never block the inbox or the worker's deadline.
         std::thread::spawn(move || {
-            for line in std::iter::once(first).chain(messages) {
+            for line in first.into_iter().chain(messages) {
                 if writeln!(pipe, "{line}").is_err() {
                     break;
                 }
@@ -83,6 +97,7 @@ impl Stream {
         });
         Self {
             session: session.into(),
+            codex_turn,
             grant: incoming.delegation.clone(),
             profile: incoming.profile.clone(),
             slot: Arc::new(Mutex::new(Some(Slot {
@@ -113,7 +128,10 @@ impl Stream {
         }
         incoming.unchanged()?;
         let uuid = Uuid::new_v4().to_string();
-        let line = frame(&self.session, &data, &uuid);
+        let line = match self.codex_turn {
+            Some(turn) => super::server::steer(&self.session, &turn, &data, &uuid),
+            None => frame(&self.session, &data, &uuid),
+        };
         if let Ok(mut state) = self.slot.lock()
             && let Some(slot) = state.as_mut()
             && slot.follow.is_none()

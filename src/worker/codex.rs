@@ -1,6 +1,7 @@
 use super::{Intent, Job, Process, Scope, intent, message_input};
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
+use std::io::Read;
 use std::process::Command;
 use std::time::Instant;
 
@@ -50,6 +51,45 @@ fn start(worker: &Process, deadline: Instant) -> Result<Value> {
     }
 }
 
+// exec reports a deleted transcript only on stderr. Never interpret a model
+// event, timeout or generic authentication failure as permission to restart.
+fn resume(cmd: &mut Command, id: &str, deadline: Instant) -> Result<(Process, Value)> {
+    let (mut worker, mut stderr) = Process::spawn_with_stderr(cmd)?;
+    let diagnostic = format!(
+        "Error: thread/resume: thread/resume failed: no rollout found for thread id {id} (code -32600)"
+    );
+    let (send, missing) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let matched = stderr.by_ref().take(4096).read_to_end(&mut bytes).is_ok()
+            && bytes.len() < 4096
+            && std::str::from_utf8(&bytes).is_ok_and(|s| {
+                s.strip_prefix("Reading additional input from stdin...\n")
+                    .unwrap_or(s)
+                    .trim()
+                    == diagnostic
+            });
+        let _ = send.send(matched);
+        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+    });
+    match worker.next(deadline) {
+        Ok(mut frame) => {
+            if frame["type"] == "item.completed" && frame["item"]["type"] == "error" {
+                frame = start(&worker, deadline)?;
+            }
+            Ok((worker, frame))
+        }
+        Err(_)
+            if missing.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                == Ok(true)
+                && worker.exit()?.code().is_some_and(|code| code != 0) =>
+        {
+            Err(super::MissingSession.into())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn wake(
     scope: &Scope<'_>,
     session: Option<&str>,
@@ -57,8 +97,20 @@ pub(super) fn wake(
     input: (crate::mcp::Incoming, Value),
 ) -> Result<Option<Job>> {
     let (incoming, data) = input;
-    let worker = Process::spawn(command(scope, session).stdin(message_input(scope.dir, &data)?))?;
-    let started = start(&worker, deadline)?;
+    if scope.delegated
+        && let Some(server) = super::server::connect(scope, deadline)
+    {
+        return super::server::wake(server, scope, session, deadline, incoming, &data).map(Some);
+    }
+    let mut cmd = command(scope, session);
+    cmd.stdin(message_input(scope.dir, &data)?);
+    let (worker, started) = if let Some(id) = session {
+        resume(&mut cmd, id, deadline)?
+    } else {
+        let worker = Process::spawn(&mut cmd)?;
+        let started = start(&worker, deadline)?;
+        (worker, started)
+    };
     let id = started["thread_id"].as_str().unwrap_or_default();
     ensure!(
         started["type"] == "thread.started" && session.is_none_or(|s| s == id),

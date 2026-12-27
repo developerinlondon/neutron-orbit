@@ -304,10 +304,7 @@ pub(super) fn wake(
     deadline: Instant,
     input: (crate::mcp::Incoming, Value),
 ) -> Result<Option<Job>> {
-    let (incoming, mut data) = input;
-    if host == "claude" && session.is_none() {
-        incoming.restore_history(event, &mut data);
-    }
+    let (incoming, data) = input;
     let home = PathBuf::from(env::var_os("HOME").context("missing home")?);
     let dir = workspace(scope, event)?;
     let mut cmd = Command::new(executable(host)?);
@@ -394,6 +391,16 @@ pub(super) fn wake(
             "unexpected Claude prelude"
         );
         frame = worker.next(deadline)?;
+    }
+    if host == "claude"
+        && session.is_some()
+        && frame["session_id"].as_str() == session
+        && frame["type"] == "result"
+        && frame["is_error"] == true
+        && frame["num_turns"] == 0
+        && frame["startup_failure_reason"] == "resume_target_not_found"
+    {
+        return Err(super::MissingSession.into());
     }
     let (turn, id) = Turn::start(host, &frame, expected.as_deref(), scope.delegated)?;
     Ok(Some(Job {

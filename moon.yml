@@ -25,6 +25,10 @@ tasks:
     command: "cargo test --locked"
     options:
       cache: false
+  codex:
+    command: "cargo test --locked --test workers native_codex:: -- --ignored"
+    options:
+      cache: false
   launchd:
     command: "cargo test --locked --test launchd -- --ignored --nocapture"
     options:
