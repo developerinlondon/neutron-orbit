@@ -52,6 +52,14 @@ jobs:
             lipo target/release/neutron-orbit -verify_arch arm64
           fi
           file target/release/neutron-orbit
+      - name: Verify running-turn delivery with Codex and a local model fixture
+        if: runner.os == 'Linux'
+        run: |
+          archive="$RUNNER_TEMP/codex.tar.gz"
+          curl --retry 3 -fsSL https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-x86_64-unknown-linux-musl.tar.gz -o "$archive"
+          echo "5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008  $archive" | sha256sum -c -
+          tar xzf "$archive" -C "$RUNNER_TEMP" codex-x86_64-unknown-linux-musl
+          ORBIT_CODEX_TEST_BIN="$RUNNER_TEMP/codex-x86_64-unknown-linux-musl" mise exec -- moon run orbit:codex
       - name: Verify startup and recovery with real launchd
         if: runner.os == 'macOS' && (matrix.arch == 'x86_64' || github.event_name == 'workflow_dispatch')
         env:

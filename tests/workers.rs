@@ -8,8 +8,14 @@ use uuid::Uuid;
 
 #[path = "workers/claude.rs"]
 mod claude;
+#[path = "workers/codex.rs"]
+mod codex;
+#[path = "workers/native_codex.rs"]
+mod native_codex;
 #[path = "workers/openbot.rs"]
 mod openbot;
+#[path = "workers/recovery.rs"]
+mod recovery;
 
 const INBOX: &str = "39d74411-b5ca-418f-beed-7b340cb774e5";
 const SESSION: &str = "0198f0ab-9999-7000-8000-0000000000df";
@@ -287,9 +293,8 @@ esac
     }
 }
 
-#[test]
-fn codex_starts_a_private_worker_and_resumes_only_that_worker() {
-    let script = r#"#!/bin/sh
+const CODEX: &str = r#"#!/bin/sh
+[ "$1" != app-server ] || exit 2
 args=$*
 printf '%s\n' "$args" >> "$HOME/frames"
 IFS= read -r instructions || exit 3
@@ -304,6 +309,10 @@ case "$args" in
 esac
 printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-0000000000df"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"action\":\"reply\",\"body\":\"hello\"}"}}' '{"type":"turn.completed"}'
 "#;
+
+#[test]
+fn codex_starts_a_private_worker_and_resumes_only_that_worker() {
+    let script = CODEX;
     let fixture = Test::new("codex", script);
     fixture.run();
     let frames = fs::read_to_string(fixture.dir.join("frames")).unwrap();
@@ -321,6 +330,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-000
 #[test]
 fn progress_is_scoped_and_failure_never_restarts_or_acknowledges_the_worker() {
     let script = r#"#!/bin/sh
+[ "$1" != app-server ] || exit 2
 echo turn >> "$HOME/frames"
 printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-0000000000df"}' '{"type":"turn.started"}'
 for n in 1 2 3 4 5 6 7 8 9 10; do
@@ -366,9 +376,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{
     }
 }
 
-#[test]
-fn muse_resumes_only_its_tool_free_worker() {
-    let script = r#"#!/bin/sh
+const MUSE: &str = r#"#!/bin/sh
 case "$*" in
     exec*--disable-shell*--disable-write*--disable-web-tools*--no-foreign-personal-context*--approval-mode\ untrusted*--preset\ empty*--sandbox-network\ restricted*run.toolset=\[\]*--prompt-file\ /dev/stdin) ;;
     *) exit 2;;
@@ -392,6 +400,10 @@ turn=0198f0ab-9999-7000-8000-0000000000df
 echo '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"runtime.command.accepted","durability":"durable","payload":{"command_id":"'"$turn"'","command_kind":"turn.submit"}}'
 printf '%s\n' '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"run.terminal.completed","durability":"durable","payload":{"command_id":"'"$turn"'","kind":"run_terminal","run_stream":{"id":"'"$turn"'"},"terminal":"completed","text":"{\"action\":\"reply\",\"body\":\"hello\"}"}}'
 "#;
+
+#[test]
+fn muse_resumes_only_its_tool_free_worker() {
+    let script = MUSE;
     let fixture = Test::new("muse", script);
     fixture.run();
     assert_eq!(
@@ -486,6 +498,7 @@ fn delegated_cli_follow_ups_resume_on_each_native_adapter() {
 #[test]
 fn losing_delegation_does_not_restart_the_job_or_claim_success() {
     let script = r#"#!/bin/sh
+[ "$1" != app-server ] || exit 2
 echo turn >> "$HOME/frames"
 printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-0000000000df"}' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"action\":\"reply\",\"body\":\"CI is pending\"}"}}' '{"type":"turn.completed"}'
 "#;

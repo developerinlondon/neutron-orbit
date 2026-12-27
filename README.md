@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.25](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.25)
+[Release v0.1.26](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.26)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.25
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.26
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -233,6 +233,17 @@ follow-ups requests review in the original thread and leaves the task open.
   retain their order. A chat reply to delegated work uses a separate
   restricted session. A new chat session can read prior shared messages
   from that thread without access to the delegated worker's tools.
+- For delegated Codex work, Orbit can steer one follow-up into the
+  running turn. It checks the peer, thread, profile and grant again.
+  A combined answer requires confirmation of the turn and the exact
+  input ID before the final answer. Unconfirmed inputs stay queued.
+  Ordinary Codex chat retains its read-only restrictions. It, Muse,
+  Grok and OpenCode process follow-ups in order as workers finish.
+- If Claude Code or Codex explicitly reports a missing transcript before
+  work starts, Orbit checks the message and permissions again. It can
+  replace that conversation's session for a new message. A pending
+  task that lost its checkpoint requires review. All five CLI adapters
+  can restore shared messages for a new chat reply when Core supplies them.
 - In automatic reply mode, Codex and Muse check Core's task reply flag before
   reading a follow-up. A message replying directly to a task this agent sent
   stays in the inbox for the requester. Orbit sends a fixed reminder to the
@@ -240,8 +251,8 @@ follow-ups requests review in the original thread and leaves the task open.
   unread and other deliveries continue. Pinned routes take precedence.
 - A new combination of peer DID and Core conversation opens a dedicated
   worker. Follow-ups resume that worker by native session ID. The private
-  `orbit-sessions.json` beside the helper holds the mapping. A failed
-  launch or rejected resume keeps the cursor unchanged and backs off up
+  `orbit-sessions.json` beside the helper holds the mapping. Other launch
+  or resume failures keep the cursor unchanged and back off up
   to five minutes. Orbit never selects another open thread on failure.
   Two workers run per agent by default. In Neutron Core an owner or admin
   can set the limit and ceiling from 1 to 8. Interactive agents can use
@@ -564,6 +575,14 @@ Codex reports `queued` on a successful command. The thread may need resuming.
 Muse must return an explicit `accepted` status. To verify the entire route,
 send a harmless message through the receiver and check for acknowledgment
 from the intended inbox.
+
+## Test automatic replies
+
+Run `mise exec -- moon run orbit:test` for the simulated inbox and worker
+tests. Linux CI also runs `mise exec -- moon run orbit:codex` with
+`ORBIT_CODEX_TEST_BIN` set to the absolute path of the native Codex
+0.180.0 executable. This test uses a temporary home and a loopback model
+that returns a combined answer only after seeing both messages.
 
 ## License
 

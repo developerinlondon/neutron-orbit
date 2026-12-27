@@ -6,6 +6,7 @@ mod live;
 mod muse;
 pub(crate) mod openbot;
 mod process;
+mod server;
 
 use crate::{routes, setup};
 use anyhow::{Context, Result, ensure};
@@ -25,6 +26,41 @@ struct Scope<'a> {
     dir: &'a Path,
     did: &'a str,
     delegated: bool,
+}
+
+#[derive(Debug)]
+struct MissingSession;
+
+impl std::fmt::Display for MissingSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("native session no longer exists")
+    }
+}
+
+impl std::error::Error for MissingSession {}
+
+impl Scope<'_> {
+    fn launch(
+        &self,
+        host: &str,
+        event: &Value,
+        session: Option<&str>,
+        mut input: (crate::mcp::Incoming, Value),
+    ) -> Result<Option<Job>> {
+        if session.is_none() || matches!(host, "opencode" | "muse" | "grok") {
+            input.0.restore_history(event, &mut input.1);
+        }
+        let until = Instant::now() + Duration::from_secs(45);
+        input.0.unchanged()?;
+        match host {
+            "codex" => codex::wake(self, session, until, input),
+            "muse" => muse::wake(self, event, session, until, input),
+            host if crate::machine::dedicated(host) => {
+                cli::wake(host, self, event, session, until, input)
+            }
+            _ => anyhow::bail!("unsupported automatic listener"),
+        }
+    }
 }
 
 fn conversation_key(did: &str, event: &Value) -> Result<String> {
@@ -98,6 +134,7 @@ struct Job {
 
 enum Turn {
     Codex,
+    CodexServer(String),
     Muse(muse::Turn),
     Cli(cli::Turn),
     OpenBot(openbot::Turn),
@@ -133,6 +170,9 @@ impl Job {
         let response = self.incoming.with_progress(|| {
             let response = match self.turn {
                 Turn::Codex => codex::finish(&mut self.worker, limit)?,
+                Turn::CodexServer(turn) => {
+                    server::finish(&mut self.worker, &self.session, &turn, limit)?
+                }
                 Turn::Muse(turn) => turn.finish(&mut self.worker, &self.session, limit)?,
                 Turn::Cli(turn) => turn.finish(&mut self.worker, &self.session, limit)?,
                 Turn::OpenBot(turn) => turn.finish(&mut self.worker, limit)?,
@@ -570,7 +610,7 @@ impl Workers {
                 Err(_) => row.retry(false),
             }
         }
-        if host == "claude" {
+        if matches!(host, "claude" | "codex") {
             live::forward(&mut self.pending, did);
         }
     }
@@ -645,12 +685,13 @@ impl Workers {
         let Some(input) = prepare(input.context("missing worker input")?, event, session)? else {
             return Ok(None);
         };
-        let grant = input.0.delegation.as_deref();
+        let grant = input.0.delegation.clone();
+        let profile = input.0.profile.clone();
         let home = std::env::var_os("HOME").context("missing HOME")?;
         let mut workspace = Path::new(&home)
             .join(".local/share/neutron-orbit/workers")
             .join(host);
-        if let Some(id) = grant {
+        if let Some(id) = &grant {
             workspace.push(id);
         }
         DirBuilder::new()
@@ -667,24 +708,32 @@ impl Workers {
             did,
             delegated: grant.is_some(),
         };
-        let until = Instant::now() + Duration::from_secs(45);
-        input.0.unchanged()?;
-        let job = match host {
-            "codex" => codex::wake(&scope, session, until, input)?,
-            "muse" => muse::wake(&scope, event, session, until, input)?,
-            host if crate::machine::dedicated(host) => {
-                cli::wake(host, &scope, event, session, until, input)?
+        let job = match scope.launch(host, event, session, input) {
+            Err(error) if error.is::<MissingSession>() && session.is_some() => {
+                let Some(fresh) = crate::mcp::Incoming::read_scoped(profile, did, event)? else {
+                    return Ok(None);
+                };
+                fresh.0.unchanged()?;
+                ensure!(
+                    fresh.0.delegation == grant,
+                    "delegation changed during recovery"
+                );
+                // prepare routes unfinished work to review if its checkpoint was lost.
+                let Some(retry) = prepare(fresh, event, None)? else {
+                    return Ok(None);
+                };
+                scope.launch(host, event, None, retry)?
             }
-            _ => anyhow::bail!("unsupported automatic listener"),
+            result => result?,
         };
         let Some(job) = job else { return Ok(None) };
-        if session.is_none() {
-            state["sessions"]
-                .as_array_mut()
-                .context("missing map")?
-                .push(json!({
-                    "senderDid":sender,"threadId":thread,"target":job.session
-                }));
+        if session != Some(job.session.as_str()) {
+            let old = session.map(str::to_owned);
+            let rows = state["sessions"].as_array_mut().context("missing map")?;
+            rows.retain(|row| row["target"].as_str() != old.as_deref());
+            rows.push(json!({
+                "senderDid":sender,"threadId":thread,"target":job.session
+            }));
             lookup(&state, did, host, event)?;
             setup::save(&path, &state.to_string(), previous.as_deref())?;
         }
