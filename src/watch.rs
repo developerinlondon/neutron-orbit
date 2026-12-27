@@ -126,25 +126,35 @@ pub fn run(
     let mut committed = after.clone();
     let mut workers = crate::worker::Workers::restore(dir, &binding, routes, &mut after)
         .context("check pending deliveries and current agent binding")?;
-    loop {
-        if workers.checkpoint() && after != committed {
-            let saved = json!({"binding":binding, "recipient":did, "messageId":after});
-            save_cursor(&cursor, saved)?;
-            committed.clone_from(&after);
-        }
-        workers
-            .persist(dir, &binding)
-            .context("could not save pending deliveries")?;
-        if orbit
+    let (wake, ready) = std::sync::mpsc::channel();
+    workers.wake = Some(wake.clone());
+    let stopping = || {
+        orbit
             .is_some_and(|(_, runtime)| runtime.stopping.load(std::sync::atomic::Ordering::Relaxed))
-        {
+    };
+    loop {
+        let mut service = |workers: &mut crate::worker::Workers, finished| -> Result<()> {
+            if workers.checkpoint(finished) && after != committed {
+                let saved = json!({"binding":binding, "recipient":did, "messageId":after});
+                save_cursor(&cursor, saved)?;
+                committed.clone_from(&after);
+            }
+            workers
+                .persist(dir, &binding)
+                .context("could not save pending deliveries")?;
+            if !stopping() {
+                workers.schedule(dir, did, host, target);
+            }
+            Ok(())
+        };
+        service(&mut workers, None)?;
+        if stopping() {
             if workers.busy() {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
             return Ok(());
         }
-        workers.schedule(dir, did, host, target);
         let start = Instant::now();
         let mut args = json!({"recipient":did, "after":after});
         if let Some((report, runtime)) = orbit {
@@ -161,7 +171,10 @@ pub fn run(
         if routes.ordered() {
             args["ordered"] = json!(true);
         }
-        let response = match wait(helper, args, &mut legacy_until) {
+        let response = while_waiting(&mut workers, &wake, &ready, stopping, service, || {
+            wait(helper, args, &mut legacy_until)
+        })?;
+        let response = match response {
             Ok(value) => value,
             Err(e) if failures >= 5 => {
                 return Err(e.context("reconnect this agent and restart Orbit"));
@@ -220,6 +233,40 @@ pub fn run(
             std::thread::sleep(Duration::from_secs(1));
         }
     }
+}
+
+// Keep one inbox request open. Completions and retry deadlines wake the
+// scheduler independently, without making another request.
+fn while_waiting(
+    workers: &mut crate::worker::Workers,
+    wake: &std::sync::mpsc::Sender<std::thread::ThreadId>,
+    ready: &std::sync::mpsc::Receiver<std::thread::ThreadId>,
+    stopping: impl Fn() -> bool,
+    mut service: impl FnMut(&mut crate::worker::Workers, Option<std::thread::ThreadId>) -> Result<()>,
+    request: impl FnOnce() -> Result<Value> + Send,
+) -> Result<Result<Value>> {
+    if !workers.busy() && workers.next_due().is_none() {
+        return Ok(request());
+    }
+    std::thread::scope(|scope| {
+        let inbox = std::thread::Builder::new().spawn_scoped(scope, || {
+            let result = request();
+            let _ = wake.send(std::thread::current().id());
+            result
+        })?;
+        loop {
+            let signal = match workers.next_due().filter(|_| !stopping()) {
+                Some(delay) => ready.recv_timeout(delay).ok(),
+                None => Some(ready.recv()?),
+            };
+            if signal == Some(inbox.thread().id()) {
+                return inbox
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("inbox wait failed"));
+            }
+            service(workers, signal)?;
+        }
+    })
 }
 
 #[cfg(test)]

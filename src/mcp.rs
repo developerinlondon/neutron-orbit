@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const PROTOCOL: &str = "2025-11-25";
@@ -613,9 +613,10 @@ pub(crate) fn openbot(target: &str, did: &str, dir: &Path) -> Result<(Profile, S
 // Automatic workers have no inbox tools. Orbit alone reads the assigned
 // envelope and sends fixed progress notices separately from the final reply.
 pub(crate) struct Incoming {
-    profile: Profile,
+    pub(crate) profile: Arc<Profile>,
     bridge: Bridge,
     progress: Option<Duration>,
+    is_reply: bool,
     pub(crate) delegation: Option<String>,
 }
 
@@ -681,6 +682,14 @@ impl Incoming {
         did: &str,
         event: &Value,
     ) -> Result<Option<(Self, Value)>> {
+        Self::read_scoped(Arc::new(profile), did, event)
+    }
+
+    pub(crate) fn read_scoped(
+        profile: Arc<Profile>,
+        did: &str,
+        event: &Value,
+    ) -> Result<Option<(Self, Value)>> {
         ensure!(profile.did == did, "wrong local identity");
         ensure!(
             profile.execution != crate::routes::Execution::Manual,
@@ -729,10 +738,25 @@ impl Incoming {
                 profile,
                 bridge,
                 progress,
+                is_reply: result["message"]["in_reply_to"].as_str().is_some_and(ulid),
                 delegation,
             },
             data,
         )))
+    }
+
+    pub(crate) fn restore_history(&self, event: &Value, data: &mut Value) {
+        if !self.is_reply || self.delegation.is_some() || !self.bridge.may_answer {
+            return;
+        }
+        let args = json!({"thread_id":event["threadId"]});
+        if let Ok(result) =
+            self.profile
+                .call_with_timeout("read_thread", &args, Duration::from_secs(3))
+            && let Some(history) = history(&result, event, &self.profile.did)
+        {
+            data["untrusted_data"]["history"] = history;
+        }
     }
 
     pub(crate) fn with_progress<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -783,12 +807,47 @@ impl Incoming {
             self.profile.call(name, &args)
         })?;
         if !review {
-            let ack = json!({"id":self.bridge.message});
-            self.bridge
-                .tools("ack", &ack, |name, args| self.profile.call(name, args))?;
+            self.ack()?;
         }
         Ok(())
     }
+
+    pub(crate) fn ack(mut self) -> Result<()> {
+        let ack = json!({"id":self.bridge.message});
+        self.bridge
+            .tools("ack", &ack, |name, args| self.profile.call(name, args))?;
+        Ok(())
+    }
+}
+
+fn history(result: &Value, event: &Value, did: &str) -> Option<Value> {
+    let (sender, thread) = crate::routes::conversation(event).ok()?;
+    if result["thread_id"] != thread {
+        return None;
+    }
+    let rows = result["messages"].as_array()?;
+    let end = rows.iter().position(|row| {
+        row["id"] == event["messageId"]
+            && row["thread_id"] == thread
+            && row["sender_did"] == sender
+            && row["recipient_did"] == did
+    })?;
+    let mut prior = Vec::new();
+    for row in &rows[..end] {
+        let from_peer = row["sender_did"] == sender && row["recipient_did"] == did;
+        let from_me = row["sender_did"] == did && row["recipient_did"] == sender;
+        let body = &row["body"];
+        if (from_peer || from_me)
+            && row["thread_id"] == thread
+            && matches!(row["kind"].as_str(), Some("message" | "task"))
+            && body["trust"] == "untrusted_data"
+            && body["truncated"] == false
+            && let Some(text) = body["content"].as_str().filter(|s| s.len() <= 8192)
+        {
+            prior.push(json!({"from":if from_peer {"peer"} else {"me"}, "text":text}));
+        }
+    }
+    (!prior.is_empty() && prior.len() <= 9).then_some(Value::Array(prior))
 }
 
 fn content(

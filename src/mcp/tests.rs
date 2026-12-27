@@ -6,6 +6,40 @@ const ID: &str = "01KDAT08FJN86F52M1H0HDHNW1";
 const OTHER: &str = "01KDAT08FJN86F52M1H0HDHNW2";
 
 #[test]
+fn restricted_history_includes_only_earlier_visible_messages_between_this_pair() {
+    let event = json!({"messageId":OTHER,"threadId":ID,"senderDid":"did:key:zPeer"});
+    let row = json!({"id":ID,"thread_id":ID,"sender_did":"did:key:zPeer",
+        "recipient_did":"did:key:zAgent","kind":"task",
+        "body":{"trust":"untrusted_data","content":"blue lantern","truncated":false}});
+    let mut current = row.clone();
+    current["id"] = json!(OTHER);
+    let mut reply = row.clone();
+    reply["sender_did"] = json!("did:key:zAgent");
+    reply["recipient_did"] = json!("did:key:zPeer");
+    reply["kind"] = json!("message");
+    let mut rows = vec![row.clone(), reply];
+    for (field, value) in [
+        ("thread_id", OTHER),
+        ("sender_did", "did:key:zOther"),
+        ("recipient_did", "did:key:zOther"),
+        ("kind", "notification"),
+    ] {
+        let mut unrelated = row.clone();
+        unrelated[field] = json!(value);
+        rows.push(unrelated);
+    }
+    rows.extend([current, row]);
+    let mut result = json!({"thread_id":ID, "messages":rows});
+    assert_eq!(
+        history(&result, &event, "did:key:zAgent").unwrap(),
+        json!([
+        {"from":"peer","text":"blue lantern"},{"from":"me","text":"blue lantern"}])
+    );
+    result["thread_id"] = json!(OTHER);
+    assert!(history(&result, &event, "did:key:zAgent").is_none());
+}
+
+#[test]
 fn notices_continue_after_a_failure_and_stop_as_soon_as_work_finishes() {
     let (stop, done) = mpsc::channel();
     let first = std::cell::Cell::new(true);

@@ -2,6 +2,7 @@
 //! watch serializes map changes. No caller-supplied target is ever launched.
 mod cli;
 mod codex;
+mod live;
 mod muse;
 pub(crate) mod openbot;
 mod process;
@@ -150,13 +151,21 @@ impl Job {
                 session: self.session,
             });
         }
+        let answered = matches!(response, Intent::Reply { .. } | Intent::Complete { .. });
         deliver(self.incoming, response)?;
+        if answered
+            && let Some((follow, combined)) = self.worker.follow.take()
+            && let Some(id) = follow.settle(&mut self.worker, &self.session, combined)
+        {
+            return Ok(Outcome::Joined(id));
+        }
         Ok(Outcome::Settled)
     }
 }
 
 enum Outcome {
     Settled,
+    Joined(String),
     Pending { grant: String, session: String },
 }
 
@@ -265,6 +274,7 @@ struct Delivery {
     due: Instant,
     delay: u64,
     task: Option<JoinHandle<Result<Outcome>>>,
+    live: Option<live::Stream>,
 }
 
 fn now_secs() -> u64 {
@@ -286,6 +296,7 @@ impl Delivery {
             due: Instant::now(),
             delay: 0,
             task: None,
+            live: None,
         })
     }
 
@@ -355,6 +366,7 @@ impl Delivery {
 
 #[derive(Default)]
 pub(crate) struct Workers {
+    pub wake: Option<std::sync::mpsc::Sender<std::thread::ThreadId>>,
     settled: Vec<String>,
     limit: Option<usize>,
     pending: Vec<Delivery>,
@@ -431,11 +443,22 @@ impl Workers {
         Ok(())
     }
 
-    pub fn checkpoint(&mut self) -> bool {
+    pub fn checkpoint(&mut self, finished: Option<std::thread::ThreadId>) -> bool {
+        let mut joined = HashSet::new();
         self.pending.retain_mut(|row| {
-            let Some(task) = row.task.take_if(|task| task.is_finished()) else {
+            if let Some(id) = row.event["messageId"].as_str()
+                && joined.remove(id)
+            {
+                self.settled.push(id.to_owned());
+                return false;
+            }
+            let Some(task) = row
+                .task
+                .take_if(|task| task.is_finished() || Some(task.thread().id()) == finished)
+            else {
                 return true;
             };
+            row.live = None;
             match task.join() {
                 Ok(Ok(Outcome::Pending { grant, session })) => {
                     self.login_required = false;
@@ -443,7 +466,10 @@ impl Workers {
                     self.changed = true;
                     true
                 }
-                Ok(Ok(Outcome::Settled)) => {
+                Ok(Ok(outcome @ (Outcome::Settled | Outcome::Joined(_)))) => {
+                    if let Outcome::Joined(id) = outcome {
+                        joined.insert(id);
+                    }
                     self.login_required = false;
                     if let Some(id) = row.event["messageId"].as_str() {
                         self.settled.push(id.to_owned());
@@ -489,21 +515,29 @@ impl Workers {
         }
     }
 
+    fn eligible(&self) -> impl Iterator<Item = (usize, Instant)> + '_ {
+        let full =
+            self.pending.iter().filter(|row| row.task.is_some()).count() >= self.limit.unwrap_or(2);
+        self.pending.iter().enumerate().filter_map(move |(i, row)| {
+            let earlier = self.pending[..i]
+                .iter()
+                .any(|prior| live::same_conversation(&prior.event, &row.event));
+            let due = row.due.max(self.blocked.unwrap_or(row.due));
+            (!full && !earlier && row.task.is_none()).then_some((i, due))
+        })
+    }
+
     fn next_ready(&self) -> Option<usize> {
         let now = Instant::now();
-        if self.blocked.is_some_and(|until| until > now)
-            || self.pending.iter().filter(|row| row.task.is_some()).count()
-                >= self.limit.unwrap_or(2)
-        {
-            return None;
-        }
-        self.pending.iter().enumerate().find_map(|(i, row)| {
-            let earlier = self.pending[..i].iter().any(|prior| {
-                prior.event["threadId"] == row.event["threadId"]
-                    && prior.event["senderDid"] == row.event["senderDid"]
-            });
-            (!earlier && row.task.is_none() && row.due <= now).then_some(i)
-        })
+        self.eligible()
+            .find_map(|(i, due)| (due <= now).then_some(i))
+    }
+
+    pub fn next_due(&self) -> Option<Duration> {
+        self.eligible()
+            .map(|(_, due)| due)
+            .min()
+            .map(|due| due.saturating_duration_since(Instant::now()))
     }
 
     pub fn schedule(&mut self, dir: &Path, did: &str, host: &str, target: &str) {
@@ -517,7 +551,15 @@ impl Workers {
                 }
                 Ok(Some(job)) => {
                     let attempt = row.attempt();
-                    row.task = Some(std::thread::spawn(move || job.finish(attempt)));
+                    row.live = job.worker.live.clone();
+                    let wake = self.wake.clone();
+                    row.task = Some(std::thread::spawn(move || {
+                        let result = job.finish(attempt);
+                        if let Some(wake) = wake {
+                            let _ = wake.send(std::thread::current().id());
+                        }
+                        result
+                    }));
                 }
                 Err(err) if err.is::<cli::LoginRequired>() => {
                     row.require_login();
@@ -527,6 +569,9 @@ impl Workers {
                 }
                 Err(_) => row.retry(false),
             }
+        }
+        if host == "claude" {
+            live::forward(&mut self.pending, did);
         }
     }
 
@@ -694,6 +739,8 @@ mod tests {
         let mut workers = Workers::default();
         let mut peer = event(3, 1);
         peer["senderDid"] = json!("did:key:zOther");
+        assert!(!live::same_conversation(&event(1, 1), &peer));
+        assert!(!live::same_conversation(&event(1, 1), &event(2, 2)));
         for row in [event(1, 1), event(2, 1), peer, event(4, 2)] {
             workers.enqueue(&row).unwrap();
         }
@@ -724,7 +771,7 @@ mod tests {
         workers.configure(&json!({"worker_limit":2}));
         drop(other);
         while workers.pending.len() == 4 {
-            workers.checkpoint();
+            workers.checkpoint(None);
             std::thread::yield_now();
         }
         assert_eq!(workers.next_ready(), Some(2));
@@ -734,7 +781,7 @@ mod tests {
         );
         drop(first);
         while workers.pending.len() == 3 {
-            workers.checkpoint();
+            workers.checkpoint(None);
             std::thread::yield_now();
         }
         assert_eq!(workers.next_ready(), Some(0));
@@ -790,7 +837,7 @@ mod tests {
             std::thread::yield_now();
         }
         workers.pending[0].task = Some(job);
-        assert!(!workers.checkpoint());
+        assert!(!workers.checkpoint(None));
         assert_eq!(workers.next_ready(), Some(2));
         workers.pending[0].due = Instant::now();
         assert_eq!(workers.next_ready(), Some(0));
@@ -831,7 +878,7 @@ mod tests {
         assert_eq!(again.next_ready(), Some(0));
         assert_eq!(after.as_deref(), event(1, 1)["messageId"].as_str());
         let mut done = Workers::restore(&dir, &binding, &routes, &mut after).unwrap();
-        assert!(done.checkpoint());
+        assert!(done.checkpoint(None));
         done.persist(&dir, &binding).unwrap();
         assert!(!fs::read_to_string(path).unwrap().contains("messageId"));
         fs::remove_dir_all(dir).unwrap();
