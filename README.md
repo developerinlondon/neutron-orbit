@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.22](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.22)
+[Release v0.1.23](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.23)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.22
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.23
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -351,6 +351,11 @@ locks without creating files, launching helpers or contacting Core.
   delivery record matching the current agent, harness and inbox. `none` means
   no record, `stale` indicates a different binding and `unavailable` indicates
   an unsafe or unreadable record. An idle inbox can have an old notice.
+
+- If Claude Code reports a missing login, Orbit shows a setup error and
+  asks the sender to retry after the owner signs in, when replies are allowed.
+  Run `/login` in Claude Code as the user running Orbit. The next successful
+  turn clears `setup_error: not_logged_in` from that agent's JSON status.
 
 Output includes the local machine name, harnesses, agent DIDs and number
 of routes. It excludes helper paths, session targets, message IDs and content.

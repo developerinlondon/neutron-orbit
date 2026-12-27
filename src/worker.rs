@@ -304,6 +304,9 @@ impl Delivery {
 
     fn restore(row: &Value) -> Result<Self> {
         let mut delivery = Self::new(row)?;
+        if row["login_required"] == true {
+            delivery.event["login_required"] = json!(true);
+        }
         if let Some(resume) = row.get("resume") {
             let at = resume["at"].as_u64().context("missing follow-up time")?;
             let attempt = resume["attempt"]
@@ -324,6 +327,13 @@ impl Delivery {
             delivery.due += Duration::from_secs(at.saturating_sub(now_secs()).min(900));
         }
         Ok(delivery)
+    }
+
+    fn require_login(&mut self) {
+        // Persist a delivery-only retry. A failed notice must never relaunch Claude.
+        self.event["login_required"] = json!(true);
+        self.delay = 0;
+        self.due = Instant::now();
     }
 
     fn retry(&mut self, blocked: bool) {
@@ -350,6 +360,7 @@ pub(crate) struct Workers {
     pending: Vec<Delivery>,
     changed: bool,
     blocked: Option<Instant>,
+    login_required: bool,
 }
 
 impl Drop for Workers {
@@ -376,6 +387,7 @@ impl Workers {
             return Ok(workers);
         };
         let saved: Value = serde_json::from_str(&text)?;
+        workers.login_required = saved["binding"] == *binding && saved["login_required"] == true;
         let rows = saved["events"]
             .as_array()
             .context("missing pending deliveries")?;
@@ -408,7 +420,8 @@ impl Workers {
             let path = dir.join("orbit-pending.json");
             let previous = setup::read(&path, true)?;
             let rows: Vec<_> = self.pending.iter().map(|row| &row.event).collect();
-            let saved = json!({"binding":binding,"events":rows});
+            let saved =
+                json!({"binding":binding,"events":rows,"login_required":self.login_required});
             setup::save(&path, &saved.to_string(), previous.as_deref())?;
             for id in self.settled.drain(..) {
                 let _ = fs::remove_file(dir.join(format!("orbit-task-{id}.json")));
@@ -425,16 +438,24 @@ impl Workers {
             };
             match task.join() {
                 Ok(Ok(Outcome::Pending { grant, session })) => {
+                    self.login_required = false;
                     row.defer(grant, session);
                     self.changed = true;
                     true
                 }
                 Ok(Ok(Outcome::Settled)) => {
+                    self.login_required = false;
                     if let Some(id) = row.event["messageId"].as_str() {
                         self.settled.push(id.to_owned());
                     }
                     self.changed = true;
                     false
+                }
+                Ok(Err(err)) if err.is::<cli::LoginRequired>() => {
+                    row.require_login();
+                    self.login_required = true;
+                    self.changed = true;
+                    true
                 }
                 result => {
                     let blocked = matches!(result, Ok(Err(ref err)) if err.is::<Blocked>());
@@ -498,6 +519,12 @@ impl Workers {
                     let attempt = row.attempt();
                     row.task = Some(std::thread::spawn(move || job.finish(attempt)));
                 }
+                Err(err) if err.is::<cli::LoginRequired>() => {
+                    row.require_login();
+                    self.login_required = true;
+                    self.changed = true;
+                    break;
+                }
                 Err(_) => row.retry(false),
             }
         }
@@ -524,7 +551,8 @@ impl Workers {
             } else {
                 cli::executable(host).is_ok()
             };
-            report["availability"] = json!(if self.pending.iter().any(|row| row.delay > 0)
+            report["availability"] = json!(if self.login_required
+                || self.pending.iter().any(|row| row.delay > 0)
                 || !installed
             {
                 "offline"
@@ -542,6 +570,14 @@ impl Workers {
             let Some(input) = crate::mcp::Incoming::read(host, did, event)? else {
                 return Ok(None);
             };
+            if host == "claude" && event["login_required"] == true {
+                input.0.unchanged()?;
+                input.0.reply(
+                    "Orbit could not finish this request. Claude Code is not logged in. The agent owner needs to sign in before you retry.",
+                    true,
+                )?;
+                return Ok(None);
+            }
             Some(input)
         };
         let grant = input
@@ -764,6 +800,17 @@ mod tests {
         let mut report = json!({});
         workers.report("muse", true, &mut report);
         assert_eq!(report, json!({"availability":"offline"}));
+    }
+
+    #[test]
+    fn restart_retries_only_the_login_notice_never_an_untrusted_flag() {
+        let mut notice = event(1, 1);
+        notice["login_required"] = json!(true);
+        let mut delivery = Delivery::new(&notice).unwrap();
+        assert!(delivery.event.get("login_required").is_none());
+        delivery.require_login();
+        let restored = Delivery::restore(&delivery.event).unwrap();
+        assert_eq!(restored.event["login_required"], true);
     }
 
     #[test]
