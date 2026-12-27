@@ -14,6 +14,8 @@ mod codex;
 mod native_codex;
 #[path = "workers/openbot.rs"]
 mod openbot;
+#[path = "workers/parts.rs"]
+mod parts;
 #[path = "workers/recovery.rs"]
 mod recovery;
 

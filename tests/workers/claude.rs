@@ -1,7 +1,7 @@
 use super::*;
 
 // The first turn cannot finish before it sees the second user frame.
-const STREAM: &str = r#"#!/bin/sh
+pub(super) const STREAM: &str = r#"#!/bin/sh
 case "$*" in *--input-format\ stream-json*) ;; *) exit 11;; esac
 while [ "$#" -gt 2 ]; do shift; done
 sid=$2

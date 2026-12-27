@@ -23,6 +23,21 @@ fn respond(mut stream: TcpStream) -> bool {
     let request = String::from_utf8(bytes).unwrap();
     assert!(request.contains("FIRST-SYNTHETIC"));
     let both = request.contains("SECOND-SYNTHETIC");
+    let payload: Value = serde_json::from_str(&request).unwrap();
+    let images = payload["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["content"].as_array())
+        .flatten()
+        .filter(|part| {
+            part["type"] == "input_image"
+                && part["image_url"]
+                    .as_str()
+                    .is_some_and(|url| url.starts_with("data:image/"))
+        })
+        .count();
+    assert_eq!(images, if both { 2 } else { 1 });
     let answer = json!({"action":"complete","body":if both {"both"} else {"first"}});
     let item = json!({"id":"msg1","type":"message","role":"assistant","phase":"final_answer",
         "content":[{"type":"output_text","text":answer.to_string()}]});
@@ -66,6 +81,7 @@ exec "$HOME/client/codex" "$@"
 "#
     );
     let f = Test::delegated_fixture("codex", &script);
+    parts::attach(&f, json!([parts::image()]));
     fs::create_dir(f.dir.join("client")).unwrap();
     std::os::unix::fs::symlink(bin, f.dir.join("client/codex")).unwrap();
     file(

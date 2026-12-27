@@ -45,12 +45,24 @@ pub(super) fn connect(scope: &Scope<'_>, deadline: Instant) -> Option<Server> {
     Some(Server { worker, pipe })
 }
 
-fn request(session: &str, data: &Value) -> Value {
-    json!({"threadId":session,"input":[{"type":"text","text":prompt(data)}]})
+fn request(session: &str, data: &Value, incoming: &Incoming) -> Value {
+    let mut input = vec![json!({"type":"text","text":prompt(data)})];
+    input.extend(
+        incoming.attachments.images.iter().map(
+            |(mime, bytes)| json!({"type":"image","url":format!("data:{mime};base64,{bytes}")}),
+        ),
+    );
+    json!({"threadId":session,"input":input})
 }
 
-pub(super) fn steer(session: &str, turn: &str, data: &Value, uuid: &str) -> String {
-    let mut params = request(session, data);
+pub(super) fn steer(
+    session: &str,
+    turn: &str,
+    data: &Value,
+    uuid: &str,
+    incoming: &Incoming,
+) -> String {
+    let mut params = request(session, data, incoming);
     params["expectedTurnId"] = json!(turn);
     params["clientUserMessageId"] = json!(uuid);
     json!({"id":4,"method":"turn/steer","params":params}).to_string()
@@ -96,7 +108,7 @@ pub(super) fn wake(
         "unexpected Codex thread"
     );
     incoming.unchanged()?;
-    let start = json!({"id":3,"method":"turn/start","params":request(id, data)});
+    let start = json!({"id":3,"method":"turn/start","params":request(id, data,&incoming)});
     // A large prompt can fill the pipe. Keep the startup deadline effective.
     let (writer, sent) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

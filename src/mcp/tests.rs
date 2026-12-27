@@ -133,6 +133,39 @@ fn local(bridge: &mut Bridge, request: &Value) -> Option<Value> {
 }
 
 #[test]
+fn interactive_download_renders_only_complete_verified_images() {
+    let mut bridge = Bridge {
+        phase: Phase::Ready,
+        ..Default::default()
+    };
+    let call = tool("download_file", json!({"blob_id":ID}));
+    let bytes = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let mut blob = json!({"blob_id":ID,"media_type":"image/png","size":68,"content_base64":bytes,"sha256":"431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460","trust":"untrusted_data"});
+    let mut download = |blob: &Value| {
+        bridge
+            .dispatch(&call, |name, _| match name {
+                "catalog" => {
+                    Ok(json!({"tools":[{"name":"download_file","inputSchema":{"type":"object"}}]}))
+                }
+                _ => Ok(blob.clone()),
+            })
+            .unwrap()["result"]
+            .clone()
+    };
+    let result = download(&blob);
+    assert_eq!(result["structuredContent"], blob);
+    assert_eq!(
+        result["content"][1],
+        json!({"type":"image","mimeType":"image/png","data":bytes})
+    );
+    blob["next_offset"] = json!(68);
+    assert!(download(&blob)["content"][1].is_null());
+    blob.as_object_mut().unwrap().remove("next_offset");
+    blob["sha256"] = json!("0".repeat(64));
+    assert!(download(&blob)["content"][1].is_null());
+}
+
+#[test]
 fn handshake_notifications_and_error_redaction() {
     let mut bridge = Bridge::default();
     let tools = json!({"jsonrpc":"2.0","id":"a","method":"tools/list"});
@@ -144,6 +177,19 @@ fn handshake_notifications_and_error_redaction() {
     assert_eq!(answer["result"]["protocolVersion"], "2025-06-18");
     let guidance = answer["result"]["instructions"].as_str().unwrap();
     assert!(guidance.contains("whoami") && guidance.contains("catalog"));
+    for requirement in [
+        "monitoring",
+        "orbit.listener",
+        "by_key",
+        "board",
+        "epic",
+        "create_item",
+        "key and topic",
+        "verification",
+        "Informational messages",
+    ] {
+        assert!(guidance.contains(requirement), "missing {requirement}");
+    }
     let mut restricted = Bridge {
         message: Some("assigned".into()),
         ..Default::default()
@@ -439,7 +485,7 @@ fn approved_helper_receives_only_json_stdin_and_a_changed_profile_fails_closed()
 [ "$#" = 3 ] && [ "$1" = call ] && [ "$3" = - ] || exit 1
 body=$(cat)
 case "$2" in
-  whoami) [ "$body" = '{}' ] && printf '{"did":"did:web:test:one"}' ;;
+  whoami) [ "$body" = '{}' ] && printf '{"did":"did:web:test:one","monitoring":"off"}' ;;
   catalog)
     [ "$body" = '{"category":"tools"}' ] || exit 1
     if [ -f "$HOME/mismatched" ]; then
@@ -458,6 +504,22 @@ esac
     )?;
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
     let mut approved = Profile::open(dir.clone(), "codex", None, uid)?;
+    let locks = ["machine.lock", "orbit.lock"].map(|name| {
+        let file = File::create(profile.join(name)).unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        file.lock().unwrap();
+        file
+    });
+    let me = approved.call("whoami", &json!({}))?;
+    assert_eq!(me["monitoring"], "off");
+    assert_eq!(me["orbit"]["listener"], "running");
+    assert!(me["orbit"].get("agents").is_none());
+    drop(locks);
+    assert_eq!(
+        approved.call("whoami", &json!({}))?["orbit"]["listener"],
+        "offline"
+    );
     let args = json!({"body":"example","id":ID});
     let question = json!({"question":"What is Orbit?"});
     let mut bridge = Bridge {

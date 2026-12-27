@@ -5,7 +5,7 @@ use std::io::Read;
 use std::process::Command;
 use std::time::Instant;
 
-fn command(scope: &Scope<'_>, session: Option<&str>) -> Command {
+fn command(scope: &Scope<'_>, session: Option<&str>, images: &[std::path::PathBuf]) -> Command {
     let mut cmd = Command::new("codex");
     cmd.current_dir(scope.dir).arg("exec");
     if scope.delegated {
@@ -36,6 +36,9 @@ fn command(scope: &Scope<'_>, session: Option<&str>) -> Command {
         cmd.args(["resume", id]);
     } else if !scope.delegated {
         cmd.args(["--no-subagents", "--no-read-memories"]);
+    }
+    for path in images {
+        cmd.arg("--image").arg(path);
     }
     cmd.arg("-");
     cmd
@@ -102,7 +105,7 @@ pub(super) fn wake(
     {
         return super::server::wake(server, scope, session, deadline, incoming, &data).map(Some);
     }
-    let mut cmd = command(scope, session);
+    let mut cmd = command(scope, session, &incoming.attachments.image_paths);
     cmd.stdin(message_input(scope.dir, &data)?);
     let (worker, started) = if let Some(id) = session {
         resume(&mut cmd, id, deadline)?
@@ -160,7 +163,7 @@ mod tests {
             delegated: false,
         };
         let target = "39d74411-b5ca-418f-beed-7b340cb774e5";
-        let cmd = command(&scope, Some(target));
+        let cmd = command(&scope, Some(target), &[]);
         let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
         assert!(args.contains(&"--ignore-user-config") && args.contains(&"read-only"));
         assert!(!args.iter().any(|arg| arg.contains("mcp_servers")));
