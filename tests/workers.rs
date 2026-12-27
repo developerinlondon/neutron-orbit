@@ -134,9 +134,17 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
     fn wait_for_turns(&self) {
         let mut child = self.launch();
         let cursor = self.helper.with_file_name("orbit.json");
+        let pending = self.helper.with_file_name("orbit-pending.json");
         let deadline = Instant::now() + Duration::from_secs(12);
         let accepted = loop {
-            let reached = fs::read_to_string(&cursor).is_ok_and(|s| s.contains(SECOND));
+            // The listener commits the cursor before saving the final worker status.
+            // Inbox-only notifications never create a worker queue.
+            let reached = fs::read_to_string(&cursor).is_ok_and(|s| s.contains(SECOND))
+                && match fs::read(&pending) {
+                    Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+                        .is_ok_and(|state| state["events"] == json!([])),
+                    Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+                };
             if reached || Instant::now() >= deadline {
                 break reached;
             }
@@ -144,7 +152,10 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         };
         let _ = child.kill();
         child.wait().unwrap();
-        assert!(accepted, "worker never accepted the second message");
+        assert!(
+            accepted,
+            "listener did not finish saving the second delivery"
+        );
     }
 
     fn run(&self) {
