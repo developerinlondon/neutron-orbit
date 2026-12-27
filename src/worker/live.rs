@@ -12,7 +12,6 @@ pub(super) struct Follow {
     id: String,
     uuid: String,
     incoming: Incoming,
-    pub answer: Option<Intent>,
 }
 
 impl Follow {
@@ -23,11 +22,21 @@ impl Follow {
                 .is_some_and(|ids| ids.iter().any(|id| id == &self.uuid))
     }
 
-    pub fn settle(self) -> Option<String> {
-        let result = if let Some(answer) = self.answer {
-            let answer = disposition(answer, self.incoming.delegation.is_some(), 0);
+    pub fn settle(
+        self,
+        worker: &mut super::Process,
+        session: &str,
+        combined: bool,
+    ) -> Option<String> {
+        let result = if !combined {
+            let delegated = self.incoming.delegation.is_some();
+            let answer = super::cli::Turn::second(worker, session, &self, delegated).ok()?;
+            let answer = disposition(answer, delegated, 0);
             if matches!(answer, Intent::Pending {}) {
                 return None;
+            }
+            if let Some(path) = self.incoming.receipt() {
+                crate::setup::save(&path, &serde_json::to_string(&answer).ok()?, None).ok()?;
             }
             deliver(self.incoming, answer)
         } else {
@@ -50,6 +59,7 @@ struct Slot {
 pub(super) struct Stream {
     session: String,
     grant: Option<String>,
+    profile: Arc<crate::mcp::Profile>,
     slot: Arc<Mutex<Option<Slot>>>,
 }
 
@@ -74,6 +84,7 @@ impl Stream {
         Self {
             session: session.into(),
             grant: incoming.delegation.clone(),
+            profile: incoming.profile.clone(),
             slot: Arc::new(Mutex::new(Some(Slot {
                 input,
                 follow: None,
@@ -89,7 +100,7 @@ impl Stream {
         if self.slot.lock().is_ok_and(|s| s.is_none()) {
             return Ok(());
         }
-        let Some((incoming, data)) = Incoming::read("claude", did, event)? else {
+        let Some((incoming, data)) = Incoming::read_scoped(self.profile, did, event)? else {
             return Ok(());
         };
         if data["may_reply"] != true
@@ -112,14 +123,13 @@ impl Stream {
                 id: event["messageId"].as_str().unwrap_or_default().into(),
                 uuid,
                 incoming,
-                answer: None,
             });
         }
         Ok(())
     }
 }
 
-fn same_conversation(a: &Value, b: &Value) -> bool {
+pub(super) fn same_conversation(a: &Value, b: &Value) -> bool {
     a["senderDid"] == b["senderDid"] && a["threadId"] == b["threadId"]
 }
 

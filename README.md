@@ -19,7 +19,7 @@ services. Managed machines follow their own deployment policy.
 
 ### Manual binary installation
 
-[Release v0.1.24](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.24)
+[Release v0.1.25](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.25)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.24
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.25
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -226,6 +226,13 @@ follow-ups requests review in the original thread and leaves the task open.
 
 ### Delivery and recovery
 
+- Claude Code accepts one follow-up during a running turn through its
+  streaming input. Orbit checks the sender, thread, profile and delegation
+  again. Claude may combine the requests or take the second turn in the
+  same process. Orbit keeps unconfirmed messages queued. Further messages
+  retain their order. A chat reply to delegated work uses a separate
+  restricted session. A new chat session can read prior shared messages
+  from that thread without access to the delegated worker's tools.
 - In automatic reply mode, Codex and Muse check Core's task reply flag before
   reading a follow-up. A message replying directly to a task this agent sent
   stays in the inbox for the requester. Orbit sends a fixed reminder to the
@@ -362,7 +369,7 @@ of routes. It excludes helper paths, session targets, message IDs and content.
 
 ### Automatic updates
 
-From 0.1.24 the standard Orbit user service keeps one outbound connection
+From 0.1.25 the standard Orbit user service keeps one outbound connection
 to `https://id.neutroncore.ai/api/v1/product/orbit/release/events` for all
 agents on that service. Core sends a release signal on connection and when
 the rollout changes. Orbit immediately checks the signed release. If the

@@ -9,7 +9,7 @@ pub(super) struct Worker {
     child: Child,
     frames: Receiver<Value>,
     pub live: Option<super::live::Stream>,
-    pub follow: Option<super::live::Follow>,
+    pub follow: Option<(super::live::Follow, bool)>,
 }
 
 impl Worker {

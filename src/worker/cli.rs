@@ -304,7 +304,10 @@ pub(super) fn wake(
     deadline: Instant,
     input: (crate::mcp::Incoming, Value),
 ) -> Result<Option<Job>> {
-    let (incoming, data) = input;
+    let (incoming, mut data) = input;
+    if host == "claude" && session.is_none() {
+        incoming.restore_history(event, &mut data);
+    }
     let home = PathBuf::from(env::var_os("HOME").context("missing home")?);
     let dir = workspace(scope, event)?;
     let mut cmd = Command::new(executable(host)?);
@@ -382,7 +385,10 @@ pub(super) fn wake(
     };
     let mut frame = worker.next(deadline)?;
     // Claude may invalidate its session list before publishing init.
-    if host == "claude" && frame["type"] == "system" && frame["subtype"] == "ui_invalidate" {
+    while host == "claude"
+        && (frame["type"] == "command_lifecycle"
+            || (frame["type"] == "system" && frame["subtype"] == "ui_invalidate"))
+    {
         ensure!(
             frame["session_id"].as_str() == expected.as_deref(),
             "unexpected Claude prelude"
@@ -489,6 +495,10 @@ impl Turn {
                     return Err(LoginRequired.into());
                 }
                 match frame["type"].as_str() {
+                    Some("command_lifecycle") if *claude => {}
+                    Some("system") if *claude && frame["subtype"] == "init" => {
+                        Self::start("claude", frame, Some(id), *delegated)?;
+                    }
                     Some("rate_limit_event") => {}
                     // Tool output and intermediate assistant prose must never
                     // become a reply. Only the successful result is parsed.
@@ -566,27 +576,37 @@ impl Turn {
             let frame = worker.next(limit.deadline(Instant::now()))?;
             if let Some(result) = self.finish_frame(&frame, id, &mut text)? {
                 if let Some(stream) = worker.live.take()
-                    && let Some(mut follow) = stream.close()
+                    && let Some(follow) = stream.close()
                 {
-                    if !follow.confirmed(&frame) {
-                        loop {
-                            let Ok(next) = worker.next(limit.deadline(Instant::now())) else {
-                                break;
-                            };
-                            if let Some(answer) = self.finish_frame(&next, id, &mut text)? {
-                                if follow.confirmed(&next) {
-                                    follow.answer = Some(answer);
-                                    worker.follow = Some(follow);
-                                }
-                                break;
-                            }
-                        }
-                    } else {
-                        worker.follow = Some(follow);
+                    let combined = follow.confirmed(&frame);
+                    worker.follow = Some((follow, combined));
+                    if !combined {
+                        return Ok(result);
                     }
                 }
                 worker.finish()?;
                 return Ok(result);
+            }
+        }
+    }
+
+    pub(super) fn second(
+        worker: &mut Process,
+        id: &str,
+        follow: &super::live::Follow,
+        delegated: bool,
+    ) -> Result<Intent> {
+        let mut turn = Self::Messages {
+            delegated,
+            claude: true,
+        };
+        let limit = super::TurnLimit::new(delegated, Instant::now());
+        loop {
+            let frame = worker.next(limit.deadline(Instant::now()))?;
+            if let Some(answer) = turn.finish_frame(&frame, id, &mut String::new())? {
+                ensure!(follow.confirmed(&frame), "unconfirmed follow-up");
+                worker.finish()?;
+                return Ok(answer);
             }
         }
     }
