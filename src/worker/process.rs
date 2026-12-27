@@ -8,6 +8,8 @@ use std::time::Instant;
 pub(super) struct Worker {
     child: Child,
     frames: Receiver<Value>,
+    pub live: Option<super::live::Stream>,
+    pub follow: Option<super::live::Follow>,
 }
 
 impl Worker {
@@ -42,7 +44,12 @@ impl Worker {
                 }
             }
         });
-        Ok(Self { child, frames })
+        Ok(Self {
+            child,
+            frames,
+            live: None,
+            follow: None,
+        })
     }
 
     pub fn next(&self, until: Instant) -> Result<Value> {

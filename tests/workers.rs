@@ -6,6 +6,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+#[path = "workers/claude.rs"]
+mod claude;
 #[path = "workers/openbot.rs"]
 mod openbot;
 
@@ -423,9 +425,13 @@ if [ "$1" = --version ]; then
     echo 1.17.18
     exit
 fi
-[ -z "$EXAMPLE_SECRET" ] && [ -f /dev/stdin ] || exit 1
+[ -z "$EXAMPLE_SECRET" ] || exit 1
 case "$*" in *SYNTHETIC*|*--continue*|*--auto\ *|*--always-approve*) exit 2;; esac
-IFS= read -r instructions || exit 3
+if [ "$1" = --print ]; then
+    [ -p /dev/stdin ] || exit 3
+else
+    [ -f /dev/stdin ] && IFS= read -r instructions || exit 3
+fi
 IFS= read -r data || [ -n "$data" ] || exit 4
 case "$data" in *FIRST-SYNTHETIC*) first=1;; *SECOND-SYNTHETIC*) first=0;; *) exit 5;; esac
 case "$*" in

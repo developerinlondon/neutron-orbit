@@ -2,6 +2,7 @@
 //! watch serializes map changes. No caller-supplied target is ever launched.
 mod cli;
 mod codex;
+mod live;
 mod muse;
 pub(crate) mod openbot;
 mod process;
@@ -150,13 +151,21 @@ impl Job {
                 session: self.session,
             });
         }
+        let answered = matches!(response, Intent::Reply { .. } | Intent::Complete { .. });
         deliver(self.incoming, response)?;
+        if answered
+            && let Some(follow) = self.worker.follow.take()
+            && let Some(id) = follow.settle()
+        {
+            return Ok(Outcome::Joined(id));
+        }
         Ok(Outcome::Settled)
     }
 }
 
 enum Outcome {
     Settled,
+    Joined(String),
     Pending { grant: String, session: String },
 }
 
@@ -265,6 +274,7 @@ struct Delivery {
     due: Instant,
     delay: u64,
     task: Option<JoinHandle<Result<Outcome>>>,
+    live: Option<live::Stream>,
 }
 
 fn now_secs() -> u64 {
@@ -286,6 +296,7 @@ impl Delivery {
             due: Instant::now(),
             delay: 0,
             task: None,
+            live: None,
         })
     }
 
@@ -432,10 +443,18 @@ impl Workers {
     }
 
     pub fn checkpoint(&mut self) -> bool {
+        let mut joined = HashSet::new();
         self.pending.retain_mut(|row| {
+            if let Some(id) = row.event["messageId"].as_str()
+                && joined.remove(id)
+            {
+                self.settled.push(id.to_owned());
+                return false;
+            }
             let Some(task) = row.task.take_if(|task| task.is_finished()) else {
                 return true;
             };
+            row.live = None;
             match task.join() {
                 Ok(Ok(Outcome::Pending { grant, session })) => {
                     self.login_required = false;
@@ -443,7 +462,10 @@ impl Workers {
                     self.changed = true;
                     true
                 }
-                Ok(Ok(Outcome::Settled)) => {
+                Ok(Ok(outcome @ (Outcome::Settled | Outcome::Joined(_)))) => {
+                    if let Outcome::Joined(id) = outcome {
+                        joined.insert(id);
+                    }
                     self.login_required = false;
                     if let Some(id) = row.event["messageId"].as_str() {
                         self.settled.push(id.to_owned());
@@ -517,6 +539,7 @@ impl Workers {
                 }
                 Ok(Some(job)) => {
                     let attempt = row.attempt();
+                    row.live = job.worker.live.clone();
                     row.task = Some(std::thread::spawn(move || job.finish(attempt)));
                 }
                 Err(err) if err.is::<cli::LoginRequired>() => {
@@ -527,6 +550,9 @@ impl Workers {
                 }
                 Err(_) => row.retry(false),
             }
+        }
+        if host == "claude" {
+            live::forward(&mut self.pending, did);
         }
     }
 

@@ -102,7 +102,13 @@ fn claude(cmd: &mut Command, home: &Path, delegated: bool) {
             "1",
         ]);
     }
-    cmd.args(["--verbose", "--output-format", "stream-json"]);
+    cmd.args([
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+    ]);
 }
 
 fn location(key: &str, default: PathBuf) -> PathBuf {
@@ -361,7 +367,19 @@ pub(super) fn wake(
         }
         _ => bail!("unsupported automatic listener"),
     }
-    let worker = Process::spawn(cmd.stdin(message_input(&dir, &data)?))?;
+    let worker = if host == "claude" {
+        let mut worker = Process::spawn(cmd.stdin(Stdio::piped()))?;
+        let id = expected.as_deref().context("missing Claude session")?;
+        worker.live = Some(super::live::Stream::start(
+            worker.take_input()?,
+            id,
+            &incoming,
+            &data,
+        ));
+        worker
+    } else {
+        Process::spawn(cmd.stdin(message_input(&dir, &data)?))?
+    };
     let mut frame = worker.next(deadline)?;
     // Claude may invalidate its session list before publishing init.
     if host == "claude" && frame["type"] == "system" && frame["subtype"] == "ui_invalidate" {
@@ -547,6 +565,26 @@ impl Turn {
         loop {
             let frame = worker.next(limit.deadline(Instant::now()))?;
             if let Some(result) = self.finish_frame(&frame, id, &mut text)? {
+                if let Some(stream) = worker.live.take()
+                    && let Some(mut follow) = stream.close()
+                {
+                    if !follow.confirmed(&frame) {
+                        loop {
+                            let Ok(next) = worker.next(limit.deadline(Instant::now())) else {
+                                break;
+                            };
+                            if let Some(answer) = self.finish_frame(&next, id, &mut text)? {
+                                if follow.confirmed(&next) {
+                                    follow.answer = Some(answer);
+                                    worker.follow = Some(follow);
+                                }
+                                break;
+                            }
+                        }
+                    } else {
+                        worker.follow = Some(follow);
+                    }
+                }
                 worker.finish()?;
                 return Ok(result);
             }

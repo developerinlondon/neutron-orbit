@@ -783,10 +783,15 @@ impl Incoming {
             self.profile.call(name, &args)
         })?;
         if !review {
-            let ack = json!({"id":self.bridge.message});
-            self.bridge
-                .tools("ack", &ack, |name, args| self.profile.call(name, args))?;
+            self.ack()?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn ack(mut self) -> Result<()> {
+        let ack = json!({"id":self.bridge.message});
+        self.bridge
+            .tools("ack", &ack, |name, args| self.profile.call(name, args))?;
         Ok(())
     }
 }
