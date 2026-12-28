@@ -230,6 +230,19 @@ fn route_notice(
     response: &Value,
     reminder: &str,
 ) -> Result<bool> {
+    if host == "codex"
+        && routes.execution == crate::routes::Execution::Reply
+        && response["senderDid"].as_str().is_some_and(|s| s.ends_with(":peg"))
+    {
+        match crate::mcp::peg::route(dir, routes, session, response) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(_) => {
+                eprintln!("Orbit could not verify or queue a PEG notice. No automatic reply.");
+                return Ok(true);
+            }
+        }
+    }
     if routes.automatic
         && session.is_none()
         && routes.execution == crate::routes::Execution::Reply

@@ -1,6 +1,7 @@
 //! Stdio bridge to the already approved local profile. No listener or OAuth flow.
 mod catalog;
 mod parts;
+pub(crate) mod peg;
 mod private;
 
 use crate::machine::bindings;
@@ -571,7 +572,16 @@ impl Bridge {
                 "invalid frame"
             );
             let reply = match serde_json::from_slice::<Value>(&line) {
-                Ok(request) => self.dispatch(&request, |name, args| profile.call(name, args)),
+                Ok(request) => {
+                    let reply = self.dispatch(&request, |name, args| profile.call(name, args));
+                    if let Some(response) = &reply
+                        && self.message.is_none()
+                        && peg::observe(profile, &request, response).is_err()
+                    {
+                        eprintln!("Orbit could not record the Codex progress checkpoint.");
+                    }
+                    reply
+                }
                 Err(_) => Some(error(&Value::Null, -32700, "Invalid JSON")),
             };
             if let Some(value) = reply {
