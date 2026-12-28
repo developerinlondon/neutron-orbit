@@ -431,6 +431,27 @@ while [{events}"#
     );
 }
 
+#[test]
+fn automatic_muse_delivery_never_lists_or_wakes_sibling_sessions() {
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> \"$HOME/argv\"\n{}",
+        MUSE.strip_prefix("#!/bin/sh\n").unwrap()
+    );
+    let fixture = Test::new("muse", &script);
+    fixture.run();
+    let argv = fs::read_to_string(fixture.dir.join("argv")).unwrap();
+    assert!(
+        !argv.lines().any(|line| line.starts_with("sessions")),
+        "sibling sessions were listed: {argv}"
+    );
+    assert!(
+        !argv.contains("session-message"),
+        "a doorbell reached an interactive session: {argv}"
+    );
+    let frames = fs::read_to_string(fixture.dir.join("frames")).unwrap();
+    assert_eq!(frames.lines().count(), 2);
+}
+
 const NATIVE: &str = r#"#!/bin/sh
 root=${0%/*}
 if [ "$1" = --print ] && [ "$(/usr/bin/uname -s)" = Darwin ]; then

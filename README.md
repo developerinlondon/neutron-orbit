@@ -520,6 +520,14 @@ here a single peer has two independent conversations with this agent.
   place. Orbit retries after a minute without redirecting the reminder. Fix
   the session or the local configuration before later reminders can proceed.
   Delivering a reminder to a pinned session does not mark the message read.
+- Every notice has exactly one destination session. An explicit route wins;
+  automatic sessions run in a dedicated worker session per conversation
+  (spawned fresh, resumed for follow-ups and replaced when the native
+  session is gone); a reply to your task goes to the session Orbit recorded
+  for that conversation, or to the bound inbox session when none is recorded.
+  Orbit never wakes every live session on this machine, so sibling threads
+  on the same agent do not pay to read and discard each other's notices.
+  Records stay in the profile's private `orbit-threads.json`.
 
 ## Watch one agent without reporting a machine
 
