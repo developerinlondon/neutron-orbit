@@ -18,6 +18,8 @@ mod openbot;
 mod parts;
 #[path = "workers/recovery.rs"]
 mod recovery;
+#[path = "workers/task_origin.rs"]
+mod task_origin;
 
 const INBOX: &str = "39d74411-b5ca-418f-beed-7b340cb774e5";
 const SESSION: &str = "0198f0ab-9999-7000-8000-0000000000df";
@@ -272,7 +274,7 @@ impl Drop for Test {
 }
 
 #[test]
-fn task_results_stay_unread_even_if_the_approved_inbox_is_offline() {
+fn task_results_stay_unread_even_if_the_origin_is_offline() {
     let script = r#"#!/bin/sh
 echo "$*" >> "$HOME/frames"
 case "$1" in
@@ -284,9 +286,18 @@ esac
     for host in ["muse", "codex"] {
         let fixture = Test::new(host, script);
         file(&fixture.dir.join("task-reply"), "yes", 0o600);
+        let saved = json!({"did":"did:key:zAgent","host":host,"threads":[
+            {"senderDid":"did:key:zSender","threadId":THREAD,"target":SESSION}
+        ]});
+        file(
+            &fixture.helper.with_file_name("orbit-threads.json"),
+            &saved.to_string(),
+            0o600,
+        );
         fixture.wait_for_turns();
         let frames = fs::read_to_string(fixture.dir.join("frames")).unwrap();
-        assert_eq!(frames.matches(INBOX).count(), 2);
+        assert_eq!(frames.matches(SESSION).count(), 2);
+        assert!(!frames.contains(INBOX));
         assert!(frames.contains(FIRST) && frames.contains(SECOND));
         assert!(!frames.contains("UNTRUSTED"));
         for name in ["reads", "acks", "replies"] {
@@ -316,8 +327,16 @@ printf '%s\n' '{"type":"thread.started","thread_id":"0198f0ab-9999-7000-8000-000
 fn codex_starts_a_private_worker_and_resumes_only_that_worker() {
     let script = CODEX;
     let fixture = Test::new("codex", script);
+    // Recent rollouts used to cause a second delivery to every active chat.
+    let active = fixture.dir.join(".codex/sessions");
+    fs::create_dir_all(&active).unwrap();
+    for id in [INBOX.to_owned(), Uuid::new_v4().to_string()] {
+        file(&active.join(format!("rollout-{id}.jsonl")), "", 0o600);
+    }
     fixture.run();
     let frames = fs::read_to_string(fixture.dir.join("frames")).unwrap();
+    assert!(!frames.contains("queue --thread"), "broadcast: {frames}");
+    assert_eq!(frames.lines().filter(|l| l.starts_with("exec ")).count(), 2);
     assert!(frames.contains(&format!("resume {SESSION} -")));
     assert!(frames.contains("FIRST-SYNTHETIC") && frames.contains("SECOND-SYNTHETIC"));
     Test::delegated(
