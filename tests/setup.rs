@@ -522,6 +522,20 @@ fn managed_user_unit_requires_an_active_watcher_and_keeps_the_seeded_machine_id(
     assert_eq!(config["agents"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read_to_string(&fixture.unit).unwrap(), unit);
     assert_eq!(fixture.snapshot()["update"], "managed");
+    let opted_in = unit.replace(
+        "# X-Orbit-Managed\n",
+        "# X-Orbit-Managed\n# X-Orbit-Updates=core\n",
+    );
+    write(&fixture.unit, &opted_in, 0o644);
+    assert_eq!(fixture.snapshot()["update"], "waiting");
+    for other in [
+        opted_in.replace("# X-Orbit-Managed\n", ""),
+        opted_in.replace("neutron-orbit serve", "custom-listener serve"),
+        format!("{opted_in}ExecStart=/bin/false\n"),
+    ] {
+        write(&fixture.unit, &other, 0o644);
+        assert_eq!(fixture.snapshot()["update"], "managed");
+    }
     assert_eq!(
         fixture.calls(),
         "--user is-active --quiet neutron-orbit.path\n".repeat(2)
