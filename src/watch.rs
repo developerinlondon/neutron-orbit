@@ -286,6 +286,26 @@ fn route_notice(
     response: &Value,
     reminder: &str,
 ) -> Result<bool> {
+    use crate::mcp::peg::Notice;
+    let peg = if host == "codex"
+        && routes.execution == crate::routes::Execution::Reply
+        && response["senderDid"]
+            .as_str()
+            .is_some_and(|s| s.ends_with(":peg"))
+    {
+        if workers.busy() {
+            std::thread::sleep(Duration::from_secs(2));
+            return Ok(false);
+        }
+        crate::mcp::peg::prepare(dir, target, session, response)?
+    } else {
+        Notice::Ordinary
+    };
+    let (session, reminder) = match &peg {
+        Notice::Ignore => return Ok(true),
+        Notice::Ordinary => (session, reminder),
+        Notice::Checkpoint(owner, text) => (Some(owner.as_str()), text.as_str()),
+    };
     let task_reply = routes.automatic
         && session.is_none()
         && routes.execution == crate::routes::Execution::Reply

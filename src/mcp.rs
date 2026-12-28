@@ -1,6 +1,7 @@
 //! Stdio bridge to the already approved local profile. No listener or OAuth flow.
 mod catalog;
 mod parts;
+pub(crate) mod peg;
 mod private;
 
 use crate::machine::bindings;
@@ -604,11 +605,15 @@ impl Bridge {
                     let reply = self.dispatch(&request, |name, args| profile.call(name, args));
                     if let Some(response) = &reply
                         && self.message.is_none()
-                        && profile.remember_send(&request, response).is_err()
                     {
-                        eprintln!(
-                            "Orbit could not record the originating session. Check the Neutron Core inbox for replies."
-                        );
+                        if profile.remember_send(&request, response).is_err() {
+                            eprintln!(
+                                "Orbit could not record the originating session. Check the Neutron Core inbox for replies."
+                            );
+                        }
+                        if peg::observe(profile, &request, response).is_err() {
+                            eprintln!("Orbit could not record the Codex progress checkpoint.");
+                        }
                     }
                     reply
                 }

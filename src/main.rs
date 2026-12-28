@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 const USAGE: &str = "Usage: orbit status [--json]
        orbit --version
+       orbit peg-track <item-key> [progress-timestamp]
        orbit <recipient-did|--test-session> <host> <target>
        orbit watch <recipient-did> <host> <target> <absolute-helper-path>
        orbit setup <host> <target> <absolute-helper-path> [--auto-sessions [--model provider/model] [--execution MODE]] [--run-as user|sudo|root]
@@ -163,6 +164,12 @@ fn notify(host: &str, session: &str, notice: &str, resume: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [mode, key, rest @ ..] = args.as_slice()
+        && mode == "peg-track"
+        && rest.len() <= 1
+    {
+        return mcp::peg::track(key, rest.first().map(String::as_str));
+    }
     if matches!(args.as_slice(), [flag] if flag == "--version" || flag == "-V") {
         println!("Orbit {} (Neutron Core)", env!("CARGO_PKG_VERSION"));
         return Ok(());

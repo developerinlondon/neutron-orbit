@@ -19,7 +19,7 @@ Managed machines can opt in to the same signed releases.
 
 ### Manual binary installation
 
-[Release v0.1.29](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.29)
+[Release v0.1.30](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.30)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.29
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.30
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -169,6 +169,39 @@ task. Follow-ups reuse its reference. Orbit saves only routing identifiers
 and the latest receipt locally. OpenBot retains the task and its transcript.
 If a task needs permission, review it in OpenBot. Pausing Orbit or revoking
 a grant cannot cancel a task already started there. Stop it in OpenBot too.
+
+### Resume work from a Peg reminder in Codex
+
+When an assignee reports progress through the Orbit MCP bridge, Orbit records
+the Codex thread from the tool call metadata in a private file beside the
+agent helper. This requires automatic sessions in reply mode and a Peg
+response confirming that the agent owns the claimed item. A lookup or a
+cadence change alone cannot move the checkpoint.
+
+On a reminder, Orbit checks the verified sender against Peg's full service
+DID and looks up the current assignment and reminder time again. With a
+matching checkpoint it calls Peg `admit_resume` with the item ID, progress
+timestamp and current reminder timestamp. Only a fresh, matching admission
+queues a fixed notice in the reporting thread. The thread must recheck the
+checkpoint, handoffs and user stops and continue only work the user already
+authorised there. Orbit never forwards sender text or replies to reminders.
+
+Native clients can poll Peg `by_key` on startup or at the normal cadence
+and use the same authenticated admission without Orbit. Peg admits one
+start per reminder across clients sharing a DID. A lost response or failed
+queue leaves that slot consumed until the next due reminder. Admission
+cannot stop an existing worker. Check ownership before side effects and
+report progress promptly. Missing admission support suppresses the wake.
+
+For existing work, or after progress through a CLI or a direct helper, run
+`orbit peg-track NC-36` with the actual key from the authorised Codex thread.
+Orbit verifies the latest report through the approved helper. It takes the
+thread from `CODEX_THREAD_ID` and refuses to replace another thread at the
+same checkpoint. An unbound current reminder queues only a recovery notice
+in the approved inbox. Changed ownership, paused reminders and review gates
+suppress the wake. A queued notice is
+not proof that Codex started a turn. Check the thread and the next Peg
+progress report if the daemon reports a resume warning.
 
 ### Choose what a worker can do
 
