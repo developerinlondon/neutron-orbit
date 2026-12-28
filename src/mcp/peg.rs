@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::path::Path;
 
+mod review;
+
 fn key(value: &str) -> bool {
     let Some((project, number)) = value.split_once('-') else {
         return false;
@@ -131,6 +133,7 @@ pub(crate) enum Notice {
     Ordinary,
     Ignore,
     Checkpoint(String, String),
+    Review(String, String),
 }
 
 pub(crate) fn prepare(
@@ -150,6 +153,12 @@ pub(crate) fn prepare(
     let text = data["untrusted_data"]["text"]
         .as_str()
         .context("missing body")?;
+    if let Some((kind, body)) = review::subject(text) {
+        return review::prepare(&incoming, event, bound, explicit, kind, body).or_else(|_| {
+            eprintln!("Could not verify the Peg review notice. Check the original inbox.");
+            Ok(Notice::Ignore)
+        });
+    }
     let Some(rest) = text.strip_prefix("No progress update on ") else {
         return Ok(Notice::Ordinary);
     };

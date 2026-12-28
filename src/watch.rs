@@ -303,6 +303,13 @@ fn route_notice(
     };
     let (session, reminder) = match &peg {
         Notice::Ignore => return Ok(true),
+        Notice::Review(owner, text) => {
+            // A review is informational. Never resume, enqueue a worker or learn a route.
+            if notify("codex", owner, text, false).is_err() {
+                eprintln!("Review notice remains in the inbox. Codex queue unavailable.");
+            }
+            return Ok(true);
+        }
         Notice::Ordinary => (session, reminder),
         Notice::Checkpoint(owner, text) => (Some(owner.as_str()), text.as_str()),
     };
