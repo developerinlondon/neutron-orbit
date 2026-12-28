@@ -170,6 +170,27 @@ and the latest receipt locally. OpenBot retains the task and its transcript.
 If a task needs permission, review it in OpenBot. Pausing Orbit or revoking
 a grant cannot cancel a task already started there. Stop it in OpenBot too.
 
+### Resume work from a Peg reminder in Codex
+
+When an assignee reports progress through the Orbit MCP bridge, Orbit records
+the Codex thread from the tool call metadata in a private file beside the
+agent helper. This requires automatic sessions in reply mode and a Peg
+response confirming that the agent owns the claimed item. A lookup or a
+cadence change alone cannot move the checkpoint.
+
+On a reminder, Orbit checks the verified sender against Peg's full service
+DID and looks up the current assignment and reminder time again. It queues
+one fixed notice per item and reminder time in the reporting thread. The
+thread must recheck the checkpoint and continue only work the user already
+authorised there. No sender text is forwarded, no new worker is launched,
+and Orbit neither replies nor acknowledges the reminder.
+
+Older reports without thread metadata need a fresh progress report from
+the authorised thread. Missing routes, changed ownership, newer progress,
+paused reminders and review gates suppress the wake. A queued notice is
+not proof that Codex started a turn. Check the thread and the next Peg
+progress report if the daemon reports a resume warning.
+
 ### Choose what a worker can do
 
 To start in a particular mode, append `--execution MODE` to an automatic

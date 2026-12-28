@@ -13,26 +13,37 @@ fn key(value: &str) -> bool {
     };
     (2..=6).contains(&project.len())
         && project.as_bytes()[0].is_ascii_uppercase()
-        && project.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && project
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
         && (1..=10).contains(&number.len())
         && number.bytes().all(|c| c.is_ascii_digit())
 }
 
 fn timestamp(value: &str) -> bool {
     let pattern = b"0000-00-00T00:00:00.000Z";
-    value.len() == pattern.len() && value.bytes().zip(pattern).all(|(c, &p)| {
-        if p == b'0' { c.is_ascii_digit() } else { c == p }
-    })
+    value.len() == pattern.len()
+        && value.bytes().zip(pattern).all(|(c, &p)| {
+            if p == b'0' {
+                c.is_ascii_digit()
+            } else {
+                c == p
+            }
+        })
 }
 
 fn checkpoint<'a>(item: &'a Value, did: &str) -> Option<&'a str> {
     (item["status"] == "claimed"
         && item["progress_owner"]["did"] == did
-        && item["progress_owner"]["service_did"].as_str().is_some_and(valid_did)
+        && item["progress_owner"]["service_did"]
+            .as_str()
+            .is_some_and(valid_did)
         && item["nudge_mins"].as_u64().is_some_and(|n| n > 0)
         && item["id"].as_str().is_some_and(|v| !v.is_empty()))
-        .then_some(())?;
-    item["progress_updated_at"].as_str().filter(|s| timestamp(s))
+    .then_some(())?;
+    item["progress_updated_at"]
+        .as_str()
+        .filter(|s| timestamp(s))
 }
 
 fn locked(dir: &Path) -> Result<File> {
@@ -58,10 +69,17 @@ pub(super) fn observe(profile: &Profile, request: &Value, response: &Value) -> R
         return Ok(());
     }
     let item = &output["result"];
-    let Some(at) = checkpoint(item, &profile.did) else { return Ok(()) };
-    let Some(target) = params["_meta"]["threadId"].as_str() else { return Ok(()) };
+    let Some(at) = checkpoint(item, &profile.did) else {
+        return Ok(());
+    };
+    let Some(target) = params["_meta"]["threadId"].as_str() else {
+        return Ok(());
+    };
     crate::validate("codex", target)?;
-    let name = item["key"].as_str().filter(|s| key(s)).context("invalid key")?;
+    let name = item["key"]
+        .as_str()
+        .filter(|s| key(s))
+        .context("invalid key")?;
     ensure!(args["id"] == item["id"], "wrong item");
     let dir = profile.helper.parent().context("missing profile")?;
     let _guard = locked(dir)?;
@@ -79,17 +97,31 @@ pub(super) fn observe(profile: &Profile, request: &Value, response: &Value) -> R
 
 // A suffix only selects this parser. Require the exact service DID returned
 // by Peg both at progress time and on a fresh, identity-checked by_key lookup.
-pub(crate) fn route(dir: &Path, routes: &Routes, explicit: Option<&str>, event: &Value) -> Result<bool> {
+pub(crate) fn route(
+    dir: &Path,
+    routes: &Routes,
+    explicit: Option<&str>,
+    event: &Value,
+) -> Result<bool> {
     let did = event["recipient"].as_str().context("missing recipient")?;
     let Some((incoming, data)) = Incoming::read("codex", did, event)? else {
         return Ok(true);
     };
-    ensure!(incoming.profile.helper.parent() == Some(dir), "wrong profile");
-    let text = data["untrusted_data"]["text"].as_str().context("missing body")?;
+    ensure!(
+        incoming.profile.helper.parent() == Some(dir),
+        "wrong profile"
+    );
+    let text = data["untrusted_data"]["text"]
+        .as_str()
+        .context("missing body")?;
     let Some(rest) = text.strip_prefix("No progress update on ") else {
         return Ok(false);
     };
-    let Some((name, slot)) = rest.lines().next().and_then(|line| line.split_once(" as of ")) else {
+    let Some((name, slot)) = rest
+        .lines()
+        .next()
+        .and_then(|line| line.split_once(" as of "))
+    else {
         return Ok(true);
     };
     if !key(name) || !timestamp(slot) || incoming.is_reply {
@@ -107,16 +139,27 @@ pub(crate) fn route(dir: &Path, routes: &Routes, explicit: Option<&str>, event: 
     {
         return Ok(true);
     }
-    let response = incoming.profile.call("peg", &json!({"action":"by_key","id":name}))?;
+    let response = incoming
+        .profile
+        .call("peg", &json!({"action":"by_key","id":name}))?;
     let item = &response["result"];
-    let Some(at) = checkpoint(item, did) else { return Ok(true) };
-    if response["untrusted"] != true || item["key"] != name
-        || item["id"] != record["id"] || item["progress_owner"] != record["owner"]
-        || item["last_nudged_at"] != slot || record["at"] != at || at >= slot
+    let Some(at) = checkpoint(item, did) else {
+        return Ok(true);
+    };
+    if response["untrusted"] != true
+        || item["key"] != name
+        || item["id"] != record["id"]
+        || item["progress_owner"] != record["owner"]
+        || item["last_nudged_at"] != slot
+        || record["at"] != at
+        || at >= slot
     {
         return Ok(true);
     }
-    let target = record["target"].as_str().context("missing target")?.to_owned();
+    let target = record["target"]
+        .as_str()
+        .context("missing target")?
+        .to_owned();
     crate::validate("codex", &target)?;
     ensure!(explicit.is_none_or(|id| id == target), "conflicting route");
     let notice = format!(

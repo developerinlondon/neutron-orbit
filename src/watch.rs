@@ -232,7 +232,9 @@ fn route_notice(
 ) -> Result<bool> {
     if host == "codex"
         && routes.execution == crate::routes::Execution::Reply
-        && response["senderDid"].as_str().is_some_and(|s| s.ends_with(":peg"))
+        && response["senderDid"]
+            .as_str()
+            .is_some_and(|s| s.ends_with(":peg"))
     {
         match crate::mcp::peg::route(dir, routes, session, response) {
             Ok(true) => return Ok(true),

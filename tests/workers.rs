@@ -16,6 +16,8 @@ mod native_codex;
 mod openbot;
 #[path = "workers/parts.rs"]
 mod parts;
+#[path = "workers/peg.rs"]
+mod peg;
 #[path = "workers/recovery.rs"]
 mod recovery;
 
