@@ -5,13 +5,12 @@ mod mcp;
 mod routes;
 mod setup;
 mod status;
+mod threads;
 mod update;
 mod watch;
 mod worker;
 
-use std::collections::HashSet;
 use std::io::{self, Read, Write};
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -160,152 +159,6 @@ fn notify(host: &str, session: &str, notice: &str, resume: bool) -> Result<()> {
     }
     println!("{}", receipt(host, &output.stdout)?);
     Ok(())
-}
-
-/// Interactive Muse sessions worth waking for an inbox notice: attachable
-/// entries from `muse sessions --json`, excluding Orbit's own headless worker
-/// sessions (recorded in the profile's orbit-sessions maps). Muse exposes no
-/// per-session topic or intent, so every live interactive session gets the
-/// pointer and self-selects; inbox reads stay idempotent per agent DID.
-fn live_muse_targets(sessions: &Value, workers: &HashSet<String>) -> Vec<String> {
-    let mut targets = Vec::new();
-    let mut seen = HashSet::new();
-    let Some(rows) = sessions["sessions"].as_array() else {
-        return targets;
-    };
-    for row in rows {
-        if row["attachable"].as_bool() != Some(true) {
-            continue;
-        }
-        let Some(id) = row["sessionId"].as_str() else {
-            continue;
-        };
-        let Ok(uuid) = Uuid::parse_str(id) else {
-            continue;
-        };
-        if uuid.is_nil() || workers.contains(id) || !seen.insert(id.to_owned()) {
-            continue;
-        }
-        targets.push(id.to_owned());
-    }
-    targets
-}
-
-fn worker_sessions(dir: &Path) -> HashSet<String> {
-    let mut sessions = HashSet::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return sessions;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !name.starts_with("orbit-sessions") || !name.ends_with(".json") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        if let Some(rows) = parsed["sessions"].as_array() {
-            for row in rows {
-                if let Some(target) = row["target"].as_str() {
-                    sessions.insert(target.to_owned());
-                }
-            }
-        }
-    }
-    sessions
-}
-
-/// Codex threads worth waking: rollout files touched recently, excluding
-/// Orbit's own worker sessions. Codex has no machine-readable session list,
-/// so recency is the liveness heuristic; queueing into a thread that has
-/// already ended fails harmlessly and is skipped by the caller.
-fn live_codex_targets(
-    rollouts: &[(String, std::time::SystemTime)],
-    workers: &HashSet<String>,
-    now: std::time::SystemTime,
-) -> Vec<String> {
-    let mut targets = Vec::new();
-    let mut seen = HashSet::new();
-    for (id, modified) in rollouts {
-        let Ok(uuid) = Uuid::parse_str(id) else {
-            continue;
-        };
-        let fresh = matches!(
-            now.duration_since(*modified),
-            Ok(skew) if skew.as_secs() <= 4 * 60 * 60
-        );
-        if uuid.is_nil() || workers.contains(id) || !seen.insert(id.clone()) || !fresh {
-            continue;
-        }
-        targets.push(id.clone());
-    }
-    targets
-}
-
-fn codex_rollouts() -> Vec<(String, std::time::SystemTime)> {
-    let Some(home) = std::env::var_os("HOME") else {
-        return Vec::new();
-    };
-    let root = Path::new(&home).join(".codex/sessions");
-    let mut rollouts = Vec::new();
-    let mut stack = vec![root];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if entry.file_name().to_string_lossy().starts_with("rollout-")
-                && path.extension().is_some_and(|ext| ext == "jsonl")
-                && let Ok(modified) = entry.metadata().and_then(|meta| meta.modified())
-                && let Some(id) = path.file_stem().and_then(|stem| {
-                    let stem = stem.to_string_lossy();
-                    (stem.len() > 36).then(|| stem[stem.len() - 36..].to_owned())
-                })
-            {
-                rollouts.push((id, modified));
-            }
-        }
-    }
-    rollouts
-}
-
-/// Wake every live interactive session for this profile's agent (Muse and
-/// Codex; Claude/Grok/OpenCode run as dedicated workers that Orbit spawns
-/// per message, so they need no live-session wake). Returns how many
-/// sessions accepted the notice. Best-effort per session: a session that
-/// ends mid-notify is skipped, never fatal.
-pub(crate) fn notify_live(host: &str, dir: &Path, notice: &str) -> Result<usize> {
-    let workers = worker_sessions(dir);
-    let targets = match host {
-        "muse" => {
-            let output = Command::new("muse")
-                .args(["sessions", "--json"])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .context("could not list Muse sessions")?;
-            ensure!(output.status.success(), "Muse session listing failed");
-            let sessions: Value = serde_json::from_slice(&output.stdout)?;
-            live_muse_targets(&sessions, &workers)
-        }
-        "codex" => live_codex_targets(&codex_rollouts(), &workers, std::time::SystemTime::now()),
-        _ => Vec::new(),
-    };
-    let mut delivered = 0;
-    for target in &targets {
-        match notify(host, target, notice, false) {
-            Ok(()) => delivered += 1,
-            Err(error) => eprintln!("{host} session {target} unavailable for notice: {error}"),
-        }
-    }
-    Ok(delivered)
 }
 
 fn main() -> Result<()> {
@@ -524,46 +377,5 @@ mod tests {
         assert!(native_command("other", ID, NOTICE).is_err());
         assert!(native_command("codex", "--resume", NOTICE).is_err());
         assert!(native_command("muse", &Uuid::nil().to_string(), NOTICE).is_err());
-    }
-
-    #[test]
-    fn live_muse_targets_keep_only_attachable_interactive_sessions() {
-        let worker = Uuid::new_v4().to_string();
-        let live = Uuid::new_v4().to_string();
-        let also_live = Uuid::new_v4().to_string();
-        let detached = Uuid::new_v4().to_string();
-        let sessions = json!({"sessions": [
-            {"sessionId": live, "attachable": true},
-            {"sessionId": worker, "attachable": true},
-            {"sessionId": also_live, "attachable": true},
-            {"sessionId": detached, "attachable": false},
-            {"sessionId": live, "attachable": true},
-            {"sessionId": "00000000-0000-0000-0000-000000000000", "attachable": true},
-            {"sessionId": "not-a-uuid", "attachable": true},
-            {"attachable": true}
-        ]});
-        let workers = HashSet::from([worker.clone()]);
-        assert_eq!(
-            live_muse_targets(&sessions, &workers),
-            vec![live.clone(), also_live]
-        );
-        assert!(live_muse_targets(&json!({}), &workers).is_empty());
-    }
-
-    #[test]
-    fn live_codex_targets_keep_only_recent_non_worker_threads() {
-        let now = std::time::SystemTime::now();
-        let recent = Uuid::new_v4().to_string();
-        let worker = Uuid::new_v4().to_string();
-        let stale = Uuid::new_v4().to_string();
-        let rollouts = vec![
-            (recent.clone(), now),
-            (worker.clone(), now),
-            (stale, now - std::time::Duration::from_secs(5 * 60 * 60)),
-            (recent.clone(), now),
-            ("not-a-uuid".to_owned(), now),
-        ];
-        let workers = HashSet::from([worker]);
-        assert_eq!(live_codex_targets(&rollouts, &workers, now), vec![recent]);
     }
 }
