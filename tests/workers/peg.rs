@@ -28,6 +28,13 @@ fn fixture(sender: &str, current: Value) -> Test {
             r#"if [ "$2" = peg ]; then
     case "$args" in
       *by_key*) cat "$HOME/current";;
+      *admit_resume*)
+        echo "$args" >> "$HOME/admissions"
+        if mkdir "$HOME/won" 2>/dev/null; then
+          cat "$HOME/admission"
+        else
+          echo '{"untrusted":true,"result":{"admitted":false}}'
+        fi;;
       *progress*) cat "$HOME/report";;
       *) exit 15;;
     esac
@@ -36,7 +43,13 @@ fi
 if [ "$2" = read ]; then"#,
         );
     file(&test.helper, &helper, 0o700);
-    for (name, value) in [("report", item()), ("current", current)] {
+    let admission =
+        json!({"admitted":true,"id":"item_1","progress_updated_at":AT,"current_nudge_at":SLOT});
+    for (name, value) in [
+        ("report", item()),
+        ("current", current),
+        ("admission", admission),
+    ] {
         let reply = json!({"untrusted":true,"result":value});
         file(&test.dir.join(name), &reply.to_string(), 0o600);
     }
@@ -76,6 +89,14 @@ fn one_assignee_checkpoint_wakes_only_its_thread_once_across_duplicate_messages_
     test.wait_for_turns();
     fs::remove_file(test.helper.with_file_name("orbit.json")).unwrap();
     test.wait_for_turns();
+    let requests = fs::read_to_string(test.dir.join("admissions")).unwrap();
+    assert!(requests.lines().count() >= 2);
+    for line in requests.lines() {
+        assert_eq!(
+            serde_json::from_str::<Value>(line).unwrap(),
+            json!({"action":"admit_resume","id":"item_1","progress_updated_at":AT,"current_nudge_at":SLOT})
+        );
+    }
     let calls = fs::read_to_string(test.dir.join("queued")).unwrap();
     assert_eq!(calls.lines().count(), 1);
     assert!(calls.starts_with(&format!(
@@ -86,6 +107,29 @@ fn one_assignee_checkpoint_wakes_only_its_thread_once_across_duplicate_messages_
     assert!(!calls.contains(INBOX));
     assert!(!test.dir.join("acks").exists());
     assert!(!test.dir.join("replies").exists());
+}
+
+#[test]
+fn native_winner_lost_response_or_mismatched_receipt_never_wakes_codex() {
+    for case in ["native", "lost", "mismatch"] {
+        let test = fixture(SERVICE, item());
+        report(&test, SESSION);
+        let path = test.dir.join("admission");
+        match case {
+            "native" => fs::create_dir(test.dir.join("won")).unwrap(),
+            "lost" => fs::remove_file(path).unwrap(),
+            _ => {
+                let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                receipt["result"]["current_nudge_at"] = json!(AT);
+                file(&path, &receipt.to_string(), 0o600);
+            }
+        }
+        test.wait_for_turns();
+        assert!(test.dir.join("admissions").exists());
+        assert!(!test.dir.join("queued").exists(), "{case}");
+        assert!(!test.dir.join("replies").exists());
+        assert!(!test.dir.join("acks").exists());
+    }
 }
 
 #[test]
@@ -119,6 +163,7 @@ fn an_unbound_item_only_warns_the_configured_inbox_once() {
     assert_eq!(calls.lines().count(), 1);
     assert!(calls.contains(INBOX));
     assert!(calls.contains("Work did not resume"));
+    assert!(!test.dir.join("admissions").exists());
     assert!(!calls.contains("SECRETS"));
     assert!(!test.dir.join("replies").exists());
     assert!(!test.dir.join("acks").exists());
@@ -142,6 +187,7 @@ fn no_resume_on_spoof_reassignment_pause_review_or_superseded_work() {
         report(&test, SESSION);
         test.wait_for_turns();
         assert!(!test.dir.join("queued").exists(), "{field}");
+        assert!(!test.dir.join("admissions").exists());
         assert!(!test.dir.join("replies").exists());
         assert!(!test.dir.join("acks").exists());
     }

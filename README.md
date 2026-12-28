@@ -179,11 +179,19 @@ response confirming that the agent owns the claimed item. A lookup or a
 cadence change alone cannot move the checkpoint.
 
 On a reminder, Orbit checks the verified sender against Peg's full service
-DID and looks up the current assignment and reminder time again. It queues
-one fixed notice per item and reminder time in the reporting thread. The
-thread must recheck the checkpoint and continue only work the user already
-authorised there. No sender text is forwarded, no new worker is launched,
-and Orbit neither replies nor acknowledges the reminder.
+DID and looks up the current assignment and reminder time again. With a
+matching checkpoint it calls Peg `admit_resume` with the item ID, progress
+timestamp and current reminder timestamp. Only a fresh, matching admission
+queues a fixed notice in the reporting thread. The thread must recheck the
+checkpoint, handoffs and user stops and continue only work the user already
+authorised there. Orbit never forwards sender text or replies to reminders.
+
+Native clients can poll Peg `by_key` on startup or at the normal cadence
+and use the same authenticated admission without Orbit. Peg admits one
+start per reminder across clients sharing a DID. A lost response or failed
+queue leaves that slot consumed until the next due reminder. Admission
+cannot stop an existing worker. Check ownership before side effects and
+report progress promptly. Missing admission support suppresses the wake.
 
 For existing work, or after progress through a CLI or a direct helper, run
 `orbit peg-track NC-36` with the actual key from the authorised Codex thread.
