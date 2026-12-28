@@ -95,7 +95,8 @@ pub(crate) fn track(name: &str, expected: Option<&str>) -> Result<()> {
         reply["untrusted"] == true && item["key"] == name,
         "wrong item"
     );
-    let at = checkpoint(item, &profile.did).context("report progress on your claimed item first")?;
+    let at =
+        checkpoint(item, &profile.did).context("report progress on your claimed item first")?;
     ensure!(expected.is_none_or(|stamp| stamp == at), "progress changed");
     bind(&profile, item, at, &target)
 }
