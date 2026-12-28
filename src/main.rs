@@ -168,7 +168,7 @@ fn main() -> Result<()> {
         && mode == "peg-track"
         && rest.len() <= 1
     {
-        return mcp::peg::track(key, rest.first());
+        return mcp::peg::track(key, rest.first().map(String::as_str));
     }
     if matches!(args.as_slice(), [flag] if flag == "--version" || flag == "-V") {
         println!("Orbit {} (Neutron Core)", env!("CARGO_PKG_VERSION"));

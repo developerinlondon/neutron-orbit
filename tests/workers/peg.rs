@@ -7,7 +7,7 @@ const AT: &str = "2026-12-28T00:22:00.000Z";
 
 fn item() -> Value {
     json!({"key":"NC-36","id":"item_1","status":"claimed","nudge_mins":60,
-        "progress_updated_at":AT,"last_nudged_at":SLOT,
+        "progress_updated_at":AT,"last_nudged_at":SLOT,"current_nudge_at":SLOT,
         "progress_owner":{"did":"did:key:zAgent","service_did":SERVICE}})
 }
 
@@ -17,6 +17,7 @@ fn fixture(sender: &str, current: Value) -> Test {
         .unwrap()
         .replace("did:key:zSender", sender)
         .replace("first_tool", "peg")
+        .replace(THREAD, "'\"$id\"'")
         .replace("echo '{\"message\"", "printf '%s\\n' '{\"message\"")
         .replace(
             "[ -s \"$HOME/profile/orbit-pending.json\" ] || exit 11",
@@ -132,6 +133,7 @@ fn no_resume_on_spoof_reassignment_pause_review_or_superseded_work() {
         (SERVICE, "status", json!("in_review")),
         (SERVICE, "id", json!("item_2")),
         (SERVICE, "progress_updated_at", json!(SLOT)),
+        (SERVICE, "current_nudge_at", Value::Null),
         (SERVICE, "last_nudged_at", json!(AT)),
     ] {
         let mut current = item();
