@@ -77,12 +77,50 @@ fn one_assignee_checkpoint_wakes_only_its_thread_once_across_duplicate_messages_
     test.wait_for_turns();
     let calls = fs::read_to_string(test.dir.join("queued")).unwrap();
     assert_eq!(calls.lines().count(), 1);
-    assert!(calls.starts_with(&format!("queue --thread {SESSION} --message Check PEG NC-36 ")));
+    assert!(calls.starts_with(&format!(
+        "queue --thread {SESSION} --message Check PEG NC-36 "
+    )));
     assert!(calls.contains("--resume"));
     assert!(!calls.contains("SECRETS"));
     assert!(!calls.contains(INBOX));
     assert!(!test.dir.join("acks").exists());
     assert!(!test.dir.join("replies").exists());
+}
+
+#[test]
+fn shell_reports_use_the_local_thread_and_cannot_take_an_existing_checkpoint() {
+    let test = fixture(SERVICE, item());
+    let track = |thread: &str, stamp: &str| {
+        Command::new(env!("CARGO_BIN_EXE_neutron-orbit"))
+            .env_clear()
+            .env("HOME", &test.dir)
+            .env("CODEX_THREAD_ID", thread)
+            .args(["peg-track", "NC-36", stamp])
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(!track(SESSION, SLOT));
+    assert!(track(SESSION, AT));
+    assert!(!track(INBOX, AT));
+    test.wait_for_turns();
+    let calls = fs::read_to_string(test.dir.join("queued")).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+    assert!(calls.contains(SESSION));
+    assert!(!calls.contains(INBOX));
+}
+
+#[test]
+fn an_unbound_item_only_warns_the_configured_inbox_once() {
+    let test = fixture(SERVICE, item());
+    test.wait_for_turns();
+    let calls = fs::read_to_string(test.dir.join("queued")).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+    assert!(calls.contains(INBOX));
+    assert!(calls.contains("Work did not resume"));
+    assert!(!calls.contains("SECRETS"));
+    assert!(!test.dir.join("replies").exists());
+    assert!(!test.dir.join("acks").exists());
 }
 
 #[test]

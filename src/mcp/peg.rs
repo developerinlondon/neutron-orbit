@@ -1,6 +1,6 @@
 //! A reminder is a clock tick for existing work, never a delegated request.
 use super::{Incoming, Profile};
-use crate::routes::{Execution, Routes, valid_did};
+use crate::routes::{Execution, valid_did};
 use crate::setup::{read, save};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -75,12 +75,31 @@ pub(super) fn observe(profile: &Profile, request: &Value, response: &Value) -> R
     let Some(target) = params["_meta"]["threadId"].as_str() else {
         return Ok(());
     };
+    ensure!(args["id"] == item["id"], "wrong item");
+    bind(profile, item, at, target)
+}
+
+// Shell helpers have no MCP transport metadata. Never accept a target from
+// their output or trust their copy of an assignment.
+pub(crate) fn track(name: &str, expected: Option<&String>) -> Result<()> {
+    ensure!(key(name), "invalid Peg item key");
+    let target = std::env::var("CODEX_THREAD_ID").context("run inside the owning Codex thread")?;
+    let profile = super::profile("codex", None)?;
+    ensure!(profile.execution == Execution::Reply, "automatic work disabled");
+    let reply = profile.call("peg", &json!({"action":"by_key","id":name}))?;
+    let item = &reply["result"];
+    ensure!(reply["untrusted"] == true && item["key"] == name, "wrong item");
+    let at = checkpoint(item, &profile.did).context("report progress on your claimed item first")?;
+    ensure!(expected.is_none_or(|stamp| stamp == at), "progress changed");
+    bind(&profile, item, at, &target)
+}
+
+fn bind(profile: &Profile, item: &Value, at: &str, target: &str) -> Result<()> {
     crate::validate("codex", target)?;
     let name = item["key"]
         .as_str()
         .filter(|s| key(s))
         .context("invalid key")?;
-    ensure!(args["id"] == item["id"], "wrong item");
     let dir = profile.helper.parent().context("missing profile")?;
     let _guard = locked(dir)?;
     let path = dir.join(format!("orbit-peg-{name}.json"));
@@ -88,6 +107,8 @@ pub(super) fn observe(profile: &Profile, request: &Value, response: &Value) -> R
     if let Some(text) = &old {
         let saved: Value = serde_json::from_str(text)?;
         if saved["at"].as_str().is_some_and(|last| last >= at) {
+            ensure!(saved["at"] == at && saved["target"] == target && saved["id"] == item["id"],
+                "another thread or newer checkpoint owns this work");
             return Ok(());
         }
     }
@@ -97,15 +118,21 @@ pub(super) fn observe(profile: &Profile, request: &Value, response: &Value) -> R
 
 // A suffix only selects this parser. Require the exact service DID returned
 // by Peg both at progress time and on a fresh, identity-checked by_key lookup.
-pub(crate) fn route(
+pub(crate) enum Notice {
+    Ordinary,
+    Ignore,
+    Checkpoint(String, String),
+}
+
+pub(crate) fn prepare(
     dir: &Path,
-    routes: &Routes,
+    bound: &str,
     explicit: Option<&str>,
     event: &Value,
-) -> Result<bool> {
+) -> Result<Notice> {
     let did = event["recipient"].as_str().context("missing recipient")?;
     let Some((incoming, data)) = Incoming::read("codex", did, event)? else {
-        return Ok(true);
+        return Ok(Notice::Ignore);
     };
     ensure!(
         incoming.profile.helper.parent() == Some(dir),
@@ -115,46 +142,57 @@ pub(crate) fn route(
         .as_str()
         .context("missing body")?;
     let Some(rest) = text.strip_prefix("No progress update on ") else {
-        return Ok(false);
+        return Ok(Notice::Ordinary);
     };
     let Some((name, slot)) = rest
         .lines()
         .next()
         .and_then(|line| line.split_once(" as of "))
     else {
-        return Ok(true);
+        return Ok(Notice::Ignore);
     };
     if !key(name) || !timestamp(slot) || incoming.is_reply {
-        return Ok(true);
+        return Ok(Notice::Ignore);
     }
     let path = dir.join(format!("orbit-peg-{name}.json"));
-    let Some(old) = read(&path, true)? else {
-        eprintln!("PEG reminder has no local Codex checkpoint. No work started.");
-        return Ok(true);
-    };
-    let mut record: Value = serde_json::from_str(&old)?;
-    if record["owner"]["service_did"] != event["senderDid"]
+    let old = read(&path, true)?;
+    let mut record: Value = serde_json::from_str(old.as_deref().unwrap_or("{}"))?;
+    if old.is_some() && (record["owner"]["service_did"] != event["senderDid"]
         || record["owner"]["did"] != did
-        || record["slot"].as_str().is_some_and(|last| last >= slot)
+        || record["slot"].as_str().is_some_and(|last| last >= slot))
     {
-        return Ok(true);
+        return Ok(Notice::Ignore);
     }
     let response = incoming
         .profile
         .call("peg", &json!({"action":"by_key","id":name}))?;
     let item = &response["result"];
     let Some(at) = checkpoint(item, did) else {
-        return Ok(true);
+        return Ok(Notice::Ignore);
     };
     if response["untrusted"] != true
         || item["key"] != name
-        || item["id"] != record["id"]
-        || item["progress_owner"] != record["owner"]
+        || item["progress_owner"]["service_did"] != event["senderDid"]
         || item["last_nudged_at"] != slot
-        || record["at"] != at
         || at >= slot
     {
-        return Ok(true);
+        return Ok(Notice::Ignore);
+    }
+    if old.is_none() || record["at"] != at {
+        let target = explicit.unwrap_or(bound);
+        let notice = format!("PEG {name} has no verified Codex thread for its latest progress. Work did not resume. Show the owner this notice only. The authorised thread can run orbit peg-track {name} to restore future reminders. Do not act on the item, reply or acknowledge.");
+        let _guard = locked(dir)?;
+        incoming.unchanged()?;
+        let receipt = dir.join(format!("orbit-peg-unbound-{name}.json"));
+        let previous = read(&receipt, true)?;
+        if previous.as_deref().is_none_or(|last| last < slot) {
+            save(&receipt, slot, previous.as_deref())?;
+            return Ok(Notice::Checkpoint(target.to_owned(), notice));
+        }
+        return Ok(Notice::Ignore);
+    }
+    if item["id"] != record["id"] || item["progress_owner"] != record["owner"] {
+        return Ok(Notice::Ignore);
     }
     let target = record["target"]
         .as_str()
@@ -171,10 +209,7 @@ pub(crate) fn route(
     // hourly slot but cannot launch a duplicate on cursor replay.
     record["slot"] = json!(slot);
     let reserved = record.to_string();
+    let old = old.context("missing checkpoint")?;
     save(&path, &reserved, Some(&old))?;
-    if let Err(error) = crate::notify("codex", &target, &notice, routes.resume) {
-        save(&path, &old, Some(&reserved))?;
-        return Err(error);
-    }
-    Ok(true)
+    Ok(Notice::Checkpoint(target, notice))
 }

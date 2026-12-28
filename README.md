@@ -185,9 +185,13 @@ thread must recheck the checkpoint and continue only work the user already
 authorised there. No sender text is forwarded, no new worker is launched,
 and Orbit neither replies nor acknowledges the reminder.
 
-Older reports without thread metadata need a fresh progress report from
-the authorised thread. Missing routes, changed ownership, newer progress,
-paused reminders and review gates suppress the wake. A queued notice is
+For existing work, or after progress through a CLI or a direct helper, run
+`orbit peg-track NC-36` with the actual key from the authorised Codex thread.
+Orbit verifies the latest report through the approved helper. It takes the
+thread from `CODEX_THREAD_ID` and refuses to replace another thread at the
+same checkpoint. An unbound current reminder queues only a recovery notice
+in the approved inbox. Changed ownership, paused reminders and review gates
+suppress the wake. A queued notice is
 not proof that Codex started a turn. Check the thread and the next Peg
 progress report if the daemon reports a resume warning.
 
