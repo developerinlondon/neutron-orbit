@@ -19,7 +19,7 @@ Managed machines can opt in to the same signed releases.
 
 ### Manual binary installation
 
-[Release v0.1.30](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.30)
+[Release v0.1.31](https://github.com/developerinlondon/neutron-orbit/releases/tag/v0.1.31)
 provides three native executables. Use the one that matches your system.
 
 | System | Artifact |
@@ -42,7 +42,7 @@ Then complete device setup below to connect the agent.
   esac
   dest=$(mktemp -d)
   cd "$dest"
-  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.30
+  base=https://github.com/developerinlondon/neutron-orbit/releases/download/v0.1.31
   for file in "$asset" SHA256SUMS; do
     curl -fsSL --proto '=https' --proto-redir '=https' "$base/$file" -o "$file"
   done
@@ -202,6 +202,20 @@ in the approved inbox. Changed ownership, paused reminders and review gates
 suppress the wake. A queued notice is
 not proof that Codex started a turn. Check the thread and the next Peg
 progress report if the daemon reports a resume warning.
+
+### Receive Peg review decisions in Codex
+
+In automatic reply mode, Orbit checks change requests and staged production
+approvals against fresh Peg `by_key` and `review_flow` results. The service DID,
+recipient, item, round and workflow must match a current handoff. Orbit queues
+a fixed notice in the original assignee's tracked thread. A replacement or
+an assignee without a binding gets one notice in the configured inbox.
+Conflicting routes and failed checks leave the decision in Peg.
+
+Orbit reserves each item, round and decision once per local profile before
+queuing. A failed queue leaves the original notice in the inbox for manual
+review. Orbit never forwards feedback, requests a resume, starts a worker,
+acknowledges receipt or authorises a deployment from a review decision.
 
 ### Choose what a worker can do
 
