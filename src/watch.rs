@@ -126,7 +126,7 @@ pub fn run(
     let mut committed = after.clone();
     let mut workers = crate::worker::Workers::restore(dir, &binding, routes, &mut after)
         .context("check pending deliveries and current agent binding")?;
-    let mut records = crate::threads::Registry::load(dir, did, host)
+    crate::threads::Registry::load(dir, did, host)
         .context("check the thread registry and current agent binding")?;
     let (wake, ready) = std::sync::mpsc::channel();
     workers.wake = Some(wake.clone());
@@ -198,7 +198,6 @@ pub fn run(
             dir,
             routes,
             &mut workers,
-            &mut records,
             start,
         )?;
     }
@@ -214,13 +213,11 @@ fn handle_response(
     dir: &Path,
     routes: &Routes,
     workers: &mut crate::worker::Workers,
-    records: &mut crate::threads::Registry,
     start: Instant,
 ) -> Result<()> {
     let id = next_id(response, did, after.as_deref())?;
     workers.configure(response);
     let session = routes.session(response)?;
-    let recorded = records.lookup(response).map(ToOwned::to_owned);
     if let Some(id) = id {
         let reminder = if routes.ordered() {
             format!(
@@ -230,16 +227,7 @@ fn handle_response(
             NOTICE.to_owned()
         };
         if !route_notice(
-            host,
-            target,
-            dir,
-            routes,
-            session,
-            recorded.as_deref(),
-            workers,
-            records,
-            response,
-            &reminder,
+            host, target, dir, routes, session, did, workers, response, &reminder,
         )? {
             return Ok(());
         }
@@ -254,12 +242,11 @@ fn handle_response(
 enum Choice {
     Worker,
     Session(String),
+    Inbox,
 }
 
-// The one destination for an inbox notice: an explicit conversation
-// route, else the recorded session for task replies, else the bound
-// session or the dedicated worker. There is no all-live outcome, since
-// sibling threads cannot act on another thread's conversation.
+// The bound session belongs to manual delivery. It is not proof of
+// who sent a task from an automatic profile.
 fn choose(
     host: &str,
     routes: &Routes,
@@ -276,7 +263,7 @@ fn choose(
         && matches!(host, "muse" | "codex")
         && task_reply
     {
-        return Choice::Session(recorded.unwrap_or(bound).to_owned());
+        return recorded.map_or(Choice::Inbox, |id| Choice::Session(id.to_owned()));
     }
     if routes.automatic {
         return Choice::Worker;
@@ -294,9 +281,8 @@ fn route_notice(
     dir: &Path,
     routes: &Routes,
     session: Option<&str>,
-    recorded: Option<&str>,
+    did: &str,
     workers: &mut crate::worker::Workers,
-    records: &mut crate::threads::Registry,
     response: &Value,
     reminder: &str,
 ) -> Result<bool> {
@@ -325,7 +311,18 @@ fn route_notice(
         && routes.execution == crate::routes::Execution::Reply
         && matches!(host, "muse" | "codex")
         && response["taskReply"] == true;
+    // A bridge may have sent a task since this listener started.
+    let records = task_reply
+        .then(|| crate::threads::Registry::load(dir, did, host))
+        .transpose()?;
+    let recorded = records.as_ref().and_then(|r| r.lookup(response));
     match choose(host, routes, session, recorded, target, task_reply) {
+        Choice::Inbox => {
+            eprintln!(
+                "Task reply left unread in Neutron Core. No originating session was recorded."
+            );
+            Ok(true)
+        }
         Choice::Worker => {
             if !workers.enqueue(response)? {
                 std::thread::sleep(Duration::from_secs(2));
@@ -347,11 +344,8 @@ fn route_notice(
             };
             let result = notify(host, &destination, notice, routes.resume);
             if task_reply {
-                match result {
-                    Ok(()) => record(records, dir, response, &destination),
-                    Err(_) => eprintln!(
-                        "Task reply left in the inbox. The approved session is unavailable."
-                    ),
+                if result.is_err() {
+                    eprintln!("Task reply left in the inbox. The approved session is unavailable.");
                 }
                 return Ok(true);
             }
@@ -360,18 +354,13 @@ fn route_notice(
             } else {
                 "inbox unavailable; cursor unchanged"
             })?;
-            record(records, dir, response, &destination);
+            if let Err(error) =
+                crate::threads::Registry::record(dir, did, host, response, &destination)
+            {
+                eprintln!("Could not record the delivering session for this conversation: {error}");
+            }
             Ok(true)
         }
-    }
-}
-
-fn record(records: &mut crate::threads::Registry, dir: &Path, response: &Value, target: &str) {
-    if let Err(error) = records
-        .learn(response, target)
-        .and_then(|()| records.save(dir))
-    {
-        eprintln!("Could not record the delivering session for this conversation: {error}");
     }
 }
 
@@ -463,10 +452,10 @@ mod tests {
             choose("muse", &reply, None, Some("origin"), bound, true),
             session("origin")
         );
-        // ...or, with no record, only to the bound session.
+        // ...or stays unread for the owner when there is no record.
         assert_eq!(
             choose("muse", &reply, None, None, bound, true),
-            session(bound)
+            Choice::Inbox
         );
         // New automatic work belongs to the dedicated worker, never a live
         // interactive session, even when the conversation is recorded.

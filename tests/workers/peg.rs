@@ -16,7 +16,10 @@ fn fixture(sender: &str, current: Value) -> Test {
     let helper = fs::read_to_string(&test.helper)
         .unwrap()
         .replace("did:key:zSender", sender)
-        .replace("first_tool", "peg")
+        .replace(
+            "first_tool",
+            r#"peg","inputSchema":{"type":"object"}},{"name":"send"#,
+        )
         .replace(THREAD, "'\"$id\"'")
         .replace("echo '{\"message\"", "printf '%s\\n' '{\"message\"")
         .replace(
@@ -25,7 +28,8 @@ fn fixture(sender: &str, current: Value) -> Test {
         )
         .replace(
             "if [ \"$2\" = read ]; then",
-            r#"if [ "$2" = peg ]; then
+            r#"if [ "$2" = send ]; then cat "$HOME/task-receipt"; exit; fi
+if [ "$2" = peg ]; then
     case "$args" in
       *by_key*) cat "$HOME/current";;
       *admit_resume*)
@@ -43,6 +47,9 @@ fi
 if [ "$2" = read ]; then"#,
         );
     file(&test.helper, &helper, 0o700);
+    let task = json!({"recipient_did":"did:key:zPeer","id":THREAD,
+        "thread_id":THREAD,"state":"queued","duplicate":false});
+    file(&test.dir.join("task-receipt"), &task.to_string(), 0o600);
     let admission =
         json!({"admitted":true,"id":"item_1","progress_updated_at":AT,"current_nudge_at":SLOT});
     for (name, value) in [
@@ -71,6 +78,8 @@ fn report(test: &Test, thread: &str) {
         json!({"method":"notifications/initialized"}),
         json!({"id":2,"method":"tools/call","params":{"name":"peg","_meta":{"threadId":thread},
             "arguments":{"action":"progress","id":"item_1","pct":82}}}),
+        json!({"id":3,"method":"tools/call","params":{"name":"send","_meta":{"threadId":INBOX},
+            "arguments":{"to":"Peer","kind":"task","body":"fixture"}}}),
     ] {
         let mut frame = frame;
         frame["jsonrpc"] = json!("2.0");
@@ -80,6 +89,20 @@ fn report(test: &Test, thread: &str) {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("progress_owner"));
+}
+
+#[test]
+fn one_bridge_keeps_task_origin_and_peg_checkpoint_separate() {
+    let test = fixture(SERVICE, item());
+    report(&test, SESSION);
+    let read = |file: &str| -> Value {
+        serde_json::from_slice(&fs::read(test.dir.join("profile").join(file)).unwrap()).unwrap()
+    };
+    assert_eq!(
+        read("orbit-threads.json")["threads"],
+        json!([{"senderDid":"did:key:zPeer","threadId":THREAD,"target":INBOX}])
+    );
+    assert_eq!(read("orbit-peg-NC-36.json")["target"], SESSION);
 }
 
 #[test]

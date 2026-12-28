@@ -45,6 +45,35 @@ fn pinned_binding(config: &Value, did: &str) -> Result<Value> {
 }
 
 impl Profile {
+    // The local thread comes from MCP transport metadata. Only Core's
+    // successful, fresh send receipt supplies the peer and conversation.
+    fn remember_send(&self, request: &Value, response: &Value) -> Result<()> {
+        let host = self.binding[1]["host"].as_str().unwrap_or_default();
+        let params = &request["params"];
+        let result = &response["result"];
+        let receipt = &result["structuredContent"];
+        if !matches!(host, "codex" | "muse")
+            || self.execution != crate::routes::Execution::Reply
+            || request["method"] != "tools/call"
+            || params["name"] != "send"
+            || result["isError"] != false
+            || receipt["duplicate"] != false
+        {
+            return Ok(());
+        }
+        let Some(target) = params["_meta"]["threadId"].as_str() else {
+            return Ok(());
+        };
+        ensure!(
+            receipt["id"] == receipt["thread_id"],
+            "not a new conversation"
+        );
+        let event = json!({"senderDid":receipt["recipient_did"],"threadId":receipt["thread_id"]});
+        let dir = self.helper.parent().context("missing profile")?;
+        self.unchanged()?;
+        crate::threads::Registry::record(dir, &self.did, host, &event, target)
+    }
+
     fn open(home: PathBuf, host: &str, target: Option<&str>, uid: u32) -> Result<Self> {
         ensure!(
             home.is_absolute()
@@ -576,9 +605,15 @@ impl Bridge {
                     let reply = self.dispatch(&request, |name, args| profile.call(name, args));
                     if let Some(response) = &reply
                         && self.message.is_none()
-                        && peg::observe(profile, &request, response).is_err()
                     {
-                        eprintln!("Orbit could not record the Codex progress checkpoint.");
+                        if profile.remember_send(&request, response).is_err() {
+                            eprintln!(
+                                "Orbit could not record the originating session. Check the Neutron Core inbox for replies."
+                            );
+                        }
+                        if peg::observe(profile, &request, response).is_err() {
+                            eprintln!("Orbit could not record the Codex progress checkpoint.");
+                        }
                     }
                     reply
                 }

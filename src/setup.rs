@@ -218,10 +218,16 @@ fn service(home: &Path) -> Result<(std::path::PathBuf, String)> {
 
 pub(crate) fn user_service(home: &Path) -> Result<bool> {
     let (path, contents) = service(home)?;
-    // Managed and custom services own their own update process.
-    let current = read(&path, false)?;
-    Ok(current.as_ref() == Some(&contents)
-        || (cfg!(target_os = "linux") && current.as_deref().and_then(access::mode).is_some()))
+    let Some(current) = read(&path, false)? else {
+        return Ok(false);
+    };
+    if current == contents || (cfg!(target_os = "linux") && access::mode(&current).is_some()) {
+        return Ok(true);
+    }
+    // Managing the unit and opting into signed binary updates are independent.
+    Ok(cfg!(target_os = "linux")
+        && current.starts_with("# X-Orbit-Managed\n# X-Orbit-Updates=core\n")
+        && compatible(&current, &contents, false))
 }
 
 fn command(program: &str, args: &[&str], probe: bool) -> Result<bool> {

@@ -1,7 +1,6 @@
 //! Last interactive harness session observed for each Core conversation.
 //! Rows are keyed by (senderDid, threadId) within one DID+host profile and
-//! written only after Orbit itself delivered a notice to that session, so
-//! routing never guesses an origin it did not observe.
+//! learned from successful interactive sends and local notice delivery.
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -66,8 +65,16 @@ impl Registry {
         Ok(registry)
     }
 
-    // A notice without a complete conversation has no record and keeps the
-    // caller's ordinary bound/worker routing.
+    // The listener and multiple interactive MCP bridges can all be running.
+    // Serialize the entire read/modify/write, not just the final rename.
+    pub fn record(dir: &Path, did: &str, host: &str, event: &Value, target: &str) -> Result<()> {
+        let guard = std::fs::File::open(dir)?;
+        guard.lock()?;
+        let mut registry = Self::load(dir, did, host)?;
+        registry.learn(event, target)?;
+        registry.save(dir)
+    }
+
     pub fn lookup(&self, event: &Value) -> Option<&str> {
         let (sender, thread) = routes::conversation(event).ok()?;
         self.rows
@@ -76,7 +83,7 @@ impl Registry {
             .map(|(_, _, target)| target.as_str())
     }
 
-    pub fn learn(&mut self, event: &Value, target: &str) -> Result<()> {
+    fn learn(&mut self, event: &Value, target: &str) -> Result<()> {
         let (sender, thread) = routes::conversation(event)?;
         crate::validate(&self.host, target).context("invalid delivering session")?;
         let row = (sender.to_owned(), thread.to_owned(), target.to_owned());
@@ -93,7 +100,7 @@ impl Registry {
         Ok(())
     }
 
-    pub fn save(&mut self, dir: &Path) -> Result<()> {
+    fn save(&mut self, dir: &Path) -> Result<()> {
         if !self.changed {
             return Ok(());
         }
@@ -170,6 +177,30 @@ mod tests {
         assert_eq!(loaded.lookup(&event("did:key:zPeer", THREAD)), Some(TARGET));
         assert!(Registry::load(&dir, DID, "codex").is_err());
         assert!(Registry::load(&dir, "did:key:zOther", "muse").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_sends_keep_both_conversations_across_restart() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let cases = [(THREAD, TARGET), (OTHER_THREAD, OTHER_TARGET)];
+        let start = std::sync::Barrier::new(cases.len());
+        std::thread::scope(|scope| {
+            let dir = &dir;
+            let start = &start;
+            for (thread, target) in cases {
+                scope.spawn(move || {
+                    start.wait();
+                    Registry::record(dir, DID, "codex", &event("did:key:zPeer", thread), target)
+                        .unwrap();
+                });
+            }
+        });
+        let loaded = Registry::load(&dir, DID, "codex").unwrap();
+        for (thread, target) in cases {
+            assert_eq!(loaded.lookup(&event("did:key:zPeer", thread)), Some(target));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
