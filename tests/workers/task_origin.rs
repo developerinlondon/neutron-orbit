@@ -54,8 +54,7 @@ fn send(test: &Test, host: &str, meta: Value, duplicate: bool) {
     let last = out
         .stdout
         .split(|b| *b == b'\n')
-        .filter(|s| !s.is_empty())
-        .next_back()
+        .rfind(|s| !s.is_empty())
         .unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(last).unwrap()["result"]["structuredContent"],
