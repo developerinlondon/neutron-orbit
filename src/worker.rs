@@ -209,13 +209,14 @@ enum Outcome {
     Pending { grant: String, session: String },
 }
 
-const MAX_RESUMES: u64 = 64;
+const MAX_RESUMES: u64 = 6;
 
 fn disposition(response: Intent, delegated: bool, attempt: u64) -> Intent {
     match (delegated, response) {
         (false, Intent::Pending {} | Intent::Blocked { .. } | Intent::Complete { .. }) => Intent::Review {},
         // A conversational reply does not certify the outcome of a delegation.
-        (true, Intent::Pending {} | Intent::Reply { .. }) if attempt < MAX_RESUMES => Intent::Pending {},
+        (true, Intent::Reply { .. }) if attempt == 0 => Intent::Pending {},
+        (true, Intent::Pending {}) if attempt < MAX_RESUMES => Intent::Pending {},
         (true, Intent::Pending {} | Intent::Reply { .. }) => Intent::Blocked {
             body: "Orbit reached its follow-up limit without a verified result. Please review the open task.".into(),
         },
@@ -374,10 +375,8 @@ impl Delivery {
             let session = resume["session"]
                 .as_str()
                 .context("missing follow-up session")?;
-            ensure!(
-                (1..=MAX_RESUMES).contains(&attempt),
-                "invalid follow-up count"
-            );
+            ensure!(attempt >= 1, "invalid follow-up count");
+            let attempt = attempt.min(MAX_RESUMES);
             delivery.event["resume"] =
                 json!({"attempt":attempt,"grant":grant,"session":session,"at":at});
             delivery.due += Duration::from_secs(at.saturating_sub(now_secs()).min(900));
@@ -896,6 +895,28 @@ mod tests {
         workers.enqueue(&event(3, 3)).unwrap();
         assert_eq!(workers.next_ready(), Some(2));
         assert!(!workers.busy());
+    }
+
+    #[test]
+    fn a_reply_gets_one_resume_but_explicit_pending_keeps_the_full_budget() {
+        let reply = || intent(&json!(r#"{"action":"reply","body":"checking"}"#)).unwrap();
+        let pending = || intent(&json!(r#"{"action":"pending"}"#)).unwrap();
+        assert!(matches!(disposition(reply(), true, 0), Intent::Pending {}));
+        assert!(matches!(
+            disposition(reply(), true, 1),
+            Intent::Blocked { .. }
+        ));
+        assert!(matches!(
+            disposition(pending(), true, 1),
+            Intent::Pending {}
+        ));
+        assert!(matches!(
+            disposition(pending(), true, MAX_RESUMES),
+            Intent::Blocked { .. }
+        ));
+        let mut stored = event(1, 1);
+        stored["resume"] = json!({"attempt":99,"grant":"g","session":"s","at":u64::MAX});
+        assert_eq!(Delivery::restore(&stored).unwrap().attempt(), MAX_RESUMES);
     }
 
     #[test]
