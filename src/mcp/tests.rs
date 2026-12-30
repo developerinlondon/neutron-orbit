@@ -271,7 +271,14 @@ fn a_catalog_refresh_adds_and_removes_tools_without_a_new_bridge() {
         .dispatch(&list, |_, _| Ok(json!({"tools":[other]})))
         .unwrap();
     assert_eq!(refreshed["result"]["tools"], json!([other]));
-    assert_eq!(local(&mut bridge, &call).unwrap()["error"]["code"], -32602);
+    let missing = local(&mut bridge, &call).unwrap();
+    assert_eq!(missing["error"]["code"], -32602);
+    assert!(
+        missing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Tool unavailable.")
+    );
 }
 
 #[test]
@@ -559,4 +566,41 @@ esac
     assert!(check_file(&dir, &config, uid, false).is_err());
     fs::remove_dir_all(dir)?;
     Ok(())
+}
+
+#[test]
+fn tool_failures_distinguish_access_denial_from_uncertain_delivery() {
+    let mut bridge = Bridge {
+        phase: Phase::Ready,
+        ..Default::default()
+    };
+    let request = tool("peg", json!({}));
+    for (code, message) in [
+        ("peg_access_required", "Access denied."),
+        ("forbidden", "Access denied."),
+        ("peg_unavailable", "Orbit could not confirm"),
+        ("not_found", "Orbit could not confirm"),
+    ] {
+        let reply = bridge
+            .dispatch(&request, |name, _| {
+                if name == "catalog" {
+                    return Ok(json!({"tools":[{"name":"peg","inputSchema":{"type":"object"}}]}));
+                }
+                let private = json!({"error":code,"error_description":"private details"});
+                let response =
+                    json!({"isError":true,"content":[{"type":"text","text":private.to_string()}]});
+                failure::checked(
+                    exchange(Vec::new(), response.to_string().as_bytes(), b"{}").unwrap(),
+                )
+            })
+            .unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with(message)
+        );
+        assert!(!reply.to_string().contains("private details"));
+    }
 }

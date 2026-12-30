@@ -1,5 +1,7 @@
 //! Stdio bridge to the already approved local profile. No listener or OAuth flow.
 mod catalog;
+mod failure;
+use failure::Failure;
 mod parts;
 pub(crate) mod peg;
 mod private;
@@ -153,7 +155,8 @@ impl Profile {
         self.unchanged()?;
         let mut me = self
             .invoke("whoami", &json!({}), timeout)
-            .context("identity unavailable")?;
+            .context("identity unavailable")
+            .and_then(failure::checked)?;
         self.unchanged()?;
         ensure!(me["did"] == self.did, "wrong local identity");
         if name == "whoami" {
@@ -181,7 +184,8 @@ impl Profile {
         }
         let result = self
             .invoke(name, args, timeout)
-            .context("tool unavailable")?;
+            .context("helper call failed")
+            .and_then(failure::checked)?;
         self.unchanged()?;
         if name == "catalog" && args["category"] == "tools" {
             ensure!(result["did"] == self.did, "wrong catalog identity");
@@ -240,11 +244,7 @@ fn exchange(mut input: impl Write, output: impl Read, payload: &[u8]) -> Option<
         return None;
     }
     let result: Value = serde_json::from_slice(&bytes).ok()?;
-    (result.is_object()
-        && result.get("error").is_none()
-        && result.get("code").is_none()
-        && result["isError"] != true)
-        .then_some(result)
+    result.is_object().then_some(result)
 }
 
 fn scope(
@@ -474,7 +474,9 @@ impl Bridge {
             Ok(tools) => tools,
             Err(error) => return Some(Err(error)),
         };
-        let tool = tools.iter().find(|t| t["name"] == name)?;
+        let Some(tool) = tools.iter().find(|t| t["name"] == name) else {
+            return Some(Err(Failure::Missing.into()));
+        };
         if !catalog::accepts(&tool["inputSchema"], args) {
             return None;
         }
@@ -570,8 +572,12 @@ impl Bridge {
                 };
                 match outcome {
                     Ok(value) => parts::interactive(name, &value),
-                    Err(_) => {
-                        json!({"content":[{"type":"text","text":"Tool unavailable. Check the approved Orbit connection and confirm delivery before retrying."}],"isError":true})
+                    Err(e) => {
+                        let reason = e.downcast_ref::<Failure>().unwrap_or(&Failure::Unconfirmed);
+                        if matches!(reason, Failure::Missing) {
+                            return Some(error(id, -32602, &reason.to_string()));
+                        }
+                        json!({"content":[{"type":"text","text":reason.to_string()}],"isError":true})
                     }
                 }
             }
