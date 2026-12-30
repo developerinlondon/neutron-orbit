@@ -156,6 +156,17 @@ pub(super) fn finish(
             continue;
         }
         match frame["method"].as_str() {
+            Some("thread/tokenUsage/updated") if p["turnId"] == turn => {
+                let u = &p["tokenUsage"]["last"];
+                let counts = json!({"input_tokens":u["inputTokens"],"output_tokens":u["outputTokens"],
+                    "cached_input_tokens":u["cachedInputTokens"],"reasoning_output_tokens":u["reasoningOutputTokens"]});
+                let total = &p["tokenUsage"]["total"];
+                let id = json!(format!(
+                    "{turn}/{}/{}",
+                    total["inputTokens"], total["outputTokens"]
+                ));
+                worker.usage.record(&id, &p["model"], &counts, false);
+            }
             Some("item/completed") if p["turnId"] == turn && p["item"]["type"] == "userMessage" => {
                 received = p["item"]["clientId"].clone();
             }
