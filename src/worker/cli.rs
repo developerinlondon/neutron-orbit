@@ -581,7 +581,9 @@ impl Turn {
         let mut text = String::new();
         loop {
             let frame = worker.next(limit.deadline(Instant::now()))?;
-            if let Some(result) = self.finish_frame(&frame, id, &mut text)? {
+            let result = self.finish_frame(&frame, id, &mut text)?;
+            worker.usage.cli(&frame);
+            if let Some(result) = result {
                 if let Some(stream) = worker.live.take()
                     && let Some(follow) = stream.close()
                 {
@@ -610,7 +612,9 @@ impl Turn {
         let limit = super::TurnLimit::new(delegated, Instant::now());
         loop {
             let frame = worker.next(limit.deadline(Instant::now()))?;
-            if let Some(answer) = turn.finish_frame(&frame, id, &mut String::new())? {
+            let answer = turn.finish_frame(&frame, id, &mut String::new())?;
+            worker.usage.cli(&frame);
+            if let Some(answer) = answer {
                 ensure!(follow.confirmed(&frame), "unconfirmed follow-up");
                 worker.finish()?;
                 return Ok(answer);

@@ -10,6 +10,7 @@ pub(super) struct Worker {
     frames: Receiver<Value>,
     pub live: Option<super::live::Stream>,
     pub follow: Option<(super::live::Follow, bool)>,
+    pub usage: super::usage::Counts,
 }
 
 impl Worker {
@@ -62,6 +63,7 @@ impl Worker {
             frames,
             live: None,
             follow: None,
+            usage: Default::default(),
         })
     }
 

@@ -41,6 +41,26 @@ struct Test {
 }
 
 impl Test {
+    fn usage(&self, host: &str) -> Vec<Value> {
+        use sha2::{Digest, Sha256};
+        let id = hex::encode(Sha256::digest("did:key:zAgent"));
+        let path = self
+            .dir
+            .join(".local/share/neutron-orbit/workers")
+            .join(host)
+            .join(id)
+            .join("usage.jsonl");
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let contents = fs::read_to_string(path).unwrap();
+        for secret in ["UNTRUSTED", "SYNTHETIC", "hello", "body", "PRIVATE"] {
+            assert!(!contents.contains(secret));
+        }
+        contents
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
     fn new(host: &str, script: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("orbit-{}", Uuid::new_v4()));
         let config = dir.join(".config/neutron-orbit/machine.json");
@@ -230,6 +250,18 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
             0o700,
         );
         test.verify_turns("orbit-sessions-0123456789abcdef0123456789abcdef.json");
+        let slips = test.usage(host);
+        assert_eq!(slips.len(), 3);
+        assert_eq!(slips[0]["outcome"], "pending");
+        assert_eq!(slips[1]["outcome"], "complete");
+        assert_eq!(slips[0]["session_id"], slips[1]["session_id"]);
+        assert_ne!(slips[0]["id"], slips[1]["id"]);
+        assert_eq!(
+            slips[0]["delegation_id"],
+            "0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(slips[0]["message_id"], FIRST);
+        assert_eq!(slips[2]["message_id"], SECOND);
         assert_eq!(
             fs::read_to_string(test.dir.join("replies"))
                 .unwrap()
@@ -421,6 +453,7 @@ sid=$2
 echo "$sid $XDG_DATA_HOME $PWD" >> "$HOME/frames"
 turn=0198f0ab-9999-7000-8000-0000000000df
 echo '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"runtime.command.accepted","durability":"durable","payload":{"command_id":"'"$turn"'","command_kind":"turn.submit"}}'
+echo '{"stream":{"kind":"session","id":"'"$sid"'"},"id":"PRIVATE","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":31,"cached_tokens":11,"output_tokens":4,"reasoning_tokens":2},"model":"test-model"}}}'
 printf '%s\n' '{"stream":{"kind":"session","id":"'"$sid"'"},"payload_type":"run.terminal.completed","durability":"durable","payload":{"command_id":"'"$turn"'","kind":"run_terminal","run_stream":{"id":"'"$turn"'"},"terminal":"completed","text":"{\"action\":\"reply\",\"body\":\"hello\"}"}}'
 "#;
 
@@ -429,6 +462,19 @@ fn muse_resumes_only_its_tool_free_worker() {
     let script = MUSE;
     let fixture = Test::new("muse", script);
     fixture.run();
+    let rows = fixture.usage("muse");
+    assert_eq!(rows.len(), 2);
+    let call = rows[0]["calls"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(call["input_tokens"], 31);
+    assert_eq!(call["cache_read"], 11);
+    assert_eq!(call["reasoning"], 2);
+    assert_eq!(call["output_tokens"], 4);
+    assert_eq!(call["model"], "test-model");
     assert_eq!(
         fs::read_to_string(fixture.dir.join(".config/muse/auth.json")).unwrap(),
         "fixture"
@@ -689,6 +735,12 @@ fn owner_review_stays_in_the_original_thread_and_leaves_the_request_open() {
     );
     let f = Test::new("claude", &script);
     f.wait_for_turns();
+    let rows = f.usage("claude");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["outcome"], "review");
+    assert_eq!(rows[0]["thread_id"], THREAD);
+    assert_eq!(rows[0]["reason"], "worker_did_not_report_usage");
+    assert_eq!(rows[0]["calls"], json!({}));
     let replies = fs::read_to_string(f.dir.join("replies")).unwrap();
     let review: Value = serde_json::from_str(replies.lines().next().unwrap()).unwrap();
     assert_eq!(review["id"], FIRST);

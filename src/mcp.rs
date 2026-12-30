@@ -671,6 +671,7 @@ pub(crate) struct Incoming {
     progress: Option<Duration>,
     is_reply: bool,
     pub(crate) delegation: Option<String>,
+    pub(crate) task_id: Option<String>,
 }
 
 fn delegation(result: &Value, may_answer: bool) -> Option<String> {
@@ -800,6 +801,10 @@ impl Incoming {
                 progress,
                 is_reply: result["message"]["in_reply_to"].as_str().is_some_and(ulid),
                 delegation,
+                task_id: result["message"]["task"]["id"]
+                    .as_str()
+                    .filter(|s| ulid(s))
+                    .map(str::to_owned),
             },
             data,
         )))

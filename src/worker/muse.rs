@@ -239,6 +239,15 @@ impl Turn {
     ) -> Result<Intent> {
         loop {
             let frame = worker.next(limit.deadline(Instant::now()))?;
+            let event = &frame["payload"]["event"];
+            if frame["stream"]["id"] == session && event["kind"] == "model_completed" {
+                let id = frame["payload"]
+                    .get("source_run_record_id")
+                    .unwrap_or(&frame["id"]);
+                worker
+                    .usage
+                    .record(id, &event["model"], &event["usage"], false);
+            }
             if let Some(response) = terminal(&frame, session, &self.command)? {
                 worker.finish()?;
                 self.settings.check()?;

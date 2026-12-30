@@ -141,6 +141,9 @@ pub(super) fn finish(worker: &mut Process, limit: super::TurnLimit) -> Result<In
                 answer = frame["item"]["text"].clone();
             }
             Some("turn.completed") => {
+                worker
+                    .usage
+                    .record(&Value::Null, &frame["model"], &frame["usage"], false);
                 worker.finish()?;
                 return intent(&answer);
             }

@@ -7,6 +7,7 @@ mod muse;
 pub(crate) mod openbot;
 mod process;
 mod server;
+mod usage;
 
 use crate::{routes, setup};
 use anyhow::{Context, Result, ensure};
@@ -165,7 +166,7 @@ impl TurnLimit {
 }
 
 impl Job {
-    fn finish(mut self, attempt: u64) -> Result<Outcome> {
+    fn finish(mut self, attempt: u64, mut ticket: usage::Ticket) -> Result<Outcome> {
         let limit = TurnLimit::new(self.incoming.delegation.is_some(), Instant::now());
         let response = self.incoming.with_progress(|| {
             let response = match self.turn {
@@ -184,7 +185,15 @@ impl Job {
                 setup::save(&path, &serde_json::to_string(&response)?, None)?;
             }
             Ok(response)
-        })?;
+        });
+        ticket.finish(
+            &self.incoming,
+            &self.session,
+            &mut self.worker.usage,
+            &response,
+            attempt,
+        );
+        let response = response?;
         if matches!(response, Intent::Pending {}) {
             return Ok(Outcome::Pending {
                 grant: self.incoming.delegation.context("no delegation")?,
@@ -195,7 +204,7 @@ impl Job {
         deliver(self.incoming, response)?;
         if answered
             && let Some((follow, combined)) = self.worker.follow.take()
-            && let Some(id) = follow.settle(&mut self.worker, &self.session, combined)
+            && let Some(id) = follow.settle(&mut self.worker, &self.session, combined, &mut ticket)
         {
             return Ok(Outcome::Joined(id));
         }
@@ -615,8 +624,9 @@ impl Workers {
                     let attempt = row.attempt();
                     row.live = job.worker.live.clone();
                     let wake = self.wake.clone();
+                    let ticket = usage::Ticket::new(host, did, &row.event);
                     row.task = Some(std::thread::spawn(move || {
-                        let result = job.finish(attempt);
+                        let result = job.finish(attempt, ticket);
                         if let Some(wake) = wake {
                             let _ = wake.send(std::thread::current().id());
                         }

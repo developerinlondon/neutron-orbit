@@ -26,11 +26,15 @@ impl Follow {
         worker: &mut super::Process,
         session: &str,
         combined: bool,
+        ticket: &mut super::usage::Ticket,
     ) -> Option<String> {
         let result = if !combined {
             let delegated = self.incoming.delegation.is_some();
-            let answer = super::cli::Turn::second(worker, session, &self, delegated).ok()?;
-            let answer = disposition(answer, delegated, 0);
+            let answer = super::cli::Turn::second(worker, session, &self, delegated)
+                .map(|answer| disposition(answer, delegated, 0));
+            ticket.next(&self.id);
+            ticket.finish(&self.incoming, session, &mut worker.usage, &answer, 0);
+            let answer = answer.ok()?;
             if matches!(answer, Intent::Pending {}) {
                 return None;
             }
