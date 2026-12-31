@@ -564,6 +564,12 @@ impl Workers {
                     self.changed = true;
                     false
                 }
+                Ok(Err(err)) if crate::mcp::reply_limit_reached(&err) => {
+                    // Leave the mail unacknowledged and any delegated result on disk.
+                    eprintln!("Orbit reached the conversation reply limit. Mail remains open.");
+                    self.changed = true;
+                    false
+                }
                 Ok(Err(err)) if err.is::<cli::LoginRequired>() => {
                     row.require_login();
                     self.login_required = true;
@@ -648,6 +654,11 @@ impl Workers {
                         }
                         result
                     }));
+                }
+                Err(err) if crate::mcp::reply_limit_reached(&err) => {
+                    eprintln!("Orbit reached the conversation reply limit. Mail remains open.");
+                    self.pending.remove(i);
+                    self.changed = true;
                 }
                 Err(err) if err.is::<cli::LoginRequired>() => {
                     row.require_login();

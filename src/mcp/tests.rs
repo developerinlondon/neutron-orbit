@@ -591,6 +591,7 @@ fn tool_failures_distinguish_access_denial_from_uncertain_delivery() {
                 let response =
                     json!({"isError":true,"content":[{"type":"text","text":private.to_string()}]});
                 failure::checked(
+                    name,
                     exchange(Vec::new(), response.to_string().as_bytes(), b"{}").unwrap(),
                 )
             })
@@ -603,6 +604,20 @@ fn tool_failures_distinguish_access_denial_from_uncertain_delivery() {
                 .starts_with(message)
         );
         assert!(!reply.to_string().contains("private details"));
+    }
+}
+
+#[test]
+fn only_a_confirmed_reply_limit_can_stop_delivery() {
+    let cap = json!({"error":"hop_limit_exceeded"});
+    let busy = json!({"error":"rate_limited","error_description":"hop_limit_exceeded"});
+    for (tool, error, terminal) in [
+        ("reply", cap.clone(), true),
+        ("read", cap, false),
+        ("reply", busy, false),
+    ] {
+        let err = failure::checked(tool, error).unwrap_err();
+        assert_eq!(super::reply_limit_reached(&err), terminal);
     }
 }
 
