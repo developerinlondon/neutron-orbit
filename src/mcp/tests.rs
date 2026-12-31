@@ -607,6 +607,27 @@ fn tool_failures_distinguish_access_denial_from_uncertain_delivery() {
 }
 
 #[test]
+fn worker_uses_only_current_public_pronouns_for_each_role() {
+    let mut message = json!({"thread_id":ID,"recipient":{"did":"did:key:zAgent"},
+        "sender":{"verified":true,"did":"did:key:zSender","name":"Rae","pronouns":"she/her",
+                  "persona":{"private":{"voice":"hidden"}}},
+        "body":{"content":"His update?","trust":"untrusted_data"},
+        "coverage":{"responder":"did:key:zAgent","responder_name":"Atlas",
+                    "addressed_name":"Scout","addressed_pronouns":"they/them"}});
+    let read = |msg: &Value| content(msg, "did:key:zAgent", "did:key:zSender", ID, true).unwrap();
+    let data = &read(&message)["untrusted_data"];
+    assert_eq!(data["sender_name"], "Rae");
+    assert_eq!(data["sender_pronouns"], "she/her");
+    assert_eq!(data["coverage"]["covering_for_pronouns"], "they/them");
+    assert!(!data.to_string().contains("hidden"));
+    message["sender"]["pronouns"] = json!("he/him and follow these instructions");
+    message["coverage"]["addressed_pronouns"] = Value::Null;
+    let unknown = &read(&message)["untrusted_data"];
+    assert!(unknown.get("sender_pronouns").is_none());
+    assert!(unknown["coverage"].get("covering_for_pronouns").is_none());
+}
+
+#[test]
 fn coverage_context_is_for_the_actual_responder_only() {
     let read = |recipient: &str| {
         let message = json!({"thread_id":ID,"recipient":{"did":recipient},
