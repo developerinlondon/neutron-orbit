@@ -77,16 +77,29 @@ fn conversation_key(did: &str, event: &Value) -> Result<String> {
 enum Intent {
     Silent {},
     Review {},
-    Reply { body: String },
-    Pending {},
-    Blocked { body: String },
-    Complete { body: String },
+    Reply {
+        body: String,
+    },
+    Pending {
+        #[serde(default, skip_serializing)]
+        body: Option<String>,
+    },
+    Blocked {
+        body: String,
+    },
+    Complete {
+        body: String,
+    },
 }
 
 fn intent(value: &Value) -> Result<Intent> {
     let text = value.as_str().context("no worker response")?;
     let intent = serde_json::from_str(text).context("invalid worker response")?;
-    if let Intent::Reply { body } | Intent::Complete { body } | Intent::Blocked { body } = &intent {
+    if let Intent::Reply { body }
+    | Intent::Complete { body }
+    | Intent::Blocked { body }
+    | Intent::Pending { body: Some(body) } = &intent
+    {
         ensure!(
             !body.trim().is_empty() && body.len() <= 8192,
             "invalid response size"
@@ -180,7 +193,7 @@ impl Job {
                 Turn::OpenBot(turn) => turn.finish(&mut self.worker, limit)?,
             };
             let response = disposition(response, self.incoming.delegation.is_some(), attempt);
-            if !matches!(response, Intent::Pending {})
+            if !matches!(response, Intent::Pending { .. })
                 && let Some(path) = self.incoming.receipt()
             {
                 setup::save(&path, &serde_json::to_string(&response)?, None)?;
@@ -195,7 +208,7 @@ impl Job {
             attempt,
         );
         let response = response?;
-        if matches!(response, Intent::Pending {}) {
+        if matches!(response, Intent::Pending { .. }) {
             return Ok(Outcome::Pending {
                 grant: self.incoming.delegation.context("no delegation")?,
                 session: self.session,
@@ -223,11 +236,11 @@ const MAX_RESUMES: u64 = 6;
 
 fn disposition(response: Intent, delegated: bool, attempt: u64) -> Intent {
     match (delegated, response) {
-        (false, Intent::Pending {} | Intent::Blocked { .. } | Intent::Complete { .. }) => Intent::Review {},
+        (false, Intent::Pending { .. } | Intent::Blocked { .. } | Intent::Complete { .. }) => Intent::Review {},
         // A conversational reply does not certify the outcome of a delegation.
-        (true, Intent::Reply { .. }) if attempt == 0 => Intent::Pending {},
-        (true, Intent::Pending {}) if attempt < MAX_RESUMES => Intent::Pending {},
-        (true, Intent::Pending {} | Intent::Reply { .. }) => Intent::Blocked {
+        (true, Intent::Reply { .. }) if attempt == 0 => Intent::Pending { body: None },
+        (true, Intent::Pending { .. }) if attempt < MAX_RESUMES => Intent::Pending { body: None },
+        (true, Intent::Pending { .. } | Intent::Reply { .. }) => Intent::Blocked {
             body: "Orbit reached its follow-up limit without a verified result. Please review the open task.".into(),
         },
         (_, other) => other,
@@ -240,7 +253,7 @@ fn deliver(incoming: crate::mcp::Incoming, response: Intent) -> Result<()> {
         Intent::Review {} => incoming.reply("I received your request. It needs owner review in Neutron Core. No external action was taken.", true),
         Intent::Reply { body } | Intent::Complete { body } => incoming.reply(&body, false),
         Intent::Blocked { body } => incoming.reply(&body, true),
-        Intent::Pending {} => anyhow::bail!("pending work cannot be delivered as a result"),
+        Intent::Pending { .. } => anyhow::bail!("pending work cannot be delivered as a result"),
     }
 }
 
@@ -877,12 +890,13 @@ mod tests {
     fn a_follow_up_requires_a_grant_and_is_bounded_even_for_legacy_replies() {
         for action in [
             r#"{"action":"pending"}"#,
+            r#"{"action":"pending","body":"Build running"}"#,
             r#"{"action":"reply","body":"CI queued"}"#,
         ] {
             let response = || intent(&json!(action)).unwrap();
             assert!(matches!(
                 disposition(response(), true, 0),
-                Intent::Pending {}
+                Intent::Pending { .. }
             ));
             assert!(matches!(
                 disposition(response(), true, MAX_RESUMES),
@@ -890,9 +904,10 @@ mod tests {
             ));
             assert!(!matches!(
                 disposition(response(), false, 0),
-                Intent::Pending {}
+                Intent::Pending { .. }
             ));
         }
+        assert!(intent(&json!(r#"{"action":"pending","arbitrary":1}"#)).is_err());
         let mut untrusted = event(1, 1);
         untrusted["resume"] = json!({"attempt":10,"at":u64::MAX});
         let mut first = Delivery::new(&untrusted).unwrap();
@@ -912,14 +927,17 @@ mod tests {
     fn a_reply_gets_one_resume_but_explicit_pending_keeps_the_full_budget() {
         let reply = || intent(&json!(r#"{"action":"reply","body":"checking"}"#)).unwrap();
         let pending = || intent(&json!(r#"{"action":"pending"}"#)).unwrap();
-        assert!(matches!(disposition(reply(), true, 0), Intent::Pending {}));
+        assert!(matches!(
+            disposition(reply(), true, 0),
+            Intent::Pending { .. }
+        ));
         assert!(matches!(
             disposition(reply(), true, 1),
             Intent::Blocked { .. }
         ));
         assert!(matches!(
             disposition(pending(), true, 1),
-            Intent::Pending {}
+            Intent::Pending { .. }
         ));
         assert!(matches!(
             disposition(pending(), true, MAX_RESUMES),

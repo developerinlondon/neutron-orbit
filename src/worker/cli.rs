@@ -130,14 +130,33 @@ fn check_workspace_config(dir: &Path, paths: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn check_grok_config(dir: &Path) -> Result<()> {
+    // Grok writes its stock marketplace list on first launch, even with no plugins.
+    const STOCK: &str = include_str!("grok-default.toml");
+    let native = dir.join(".grok");
+    ensure!(!native.is_symlink(), "unexpected Grok home");
+    let file = native.join("config.toml");
+    if file.try_exists()? || file.is_symlink() {
+        let meta = file.symlink_metadata()?;
+        ensure!(
+            meta.is_file()
+                && meta.len() == STOCK.len() as u64
+                && meta.uid() == dir.metadata()?.uid()
+                && crate::setup::read(&file, true)?.as_deref() == Some(STOCK),
+            "unexpected Grok configuration"
+        );
+    }
+    Ok(())
+}
+
 fn grok(cmd: &mut Command, home: &Path, dir: &Path, delegated: bool) -> Result<()> {
     let native = location("GROK_HOME", home.join(".grok"));
     let auth = location("GROK_AUTH_PATH", native.join("auth.json"));
     private_login(&auth, home.metadata()?.uid())?;
+    check_grok_config(dir)?;
     check_workspace_config(
         dir,
         &[
-            ".grok/config.toml",
             ".grok/managed_config.toml",
             ".grok/requirements.toml",
             ".grok/hooks",
@@ -641,6 +660,31 @@ fn open_code_step(frame: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_private_stock_grok_file_allows_a_second_turn() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let dir = env::temp_dir().join(Uuid::new_v4().to_string());
+        let native = dir.join(".grok");
+        fs::create_dir_all(&native).unwrap();
+        let config = native.join("config.toml");
+        let stock = include_str!("grok-default.toml");
+        assert!(check_grok_config(&dir).is_ok());
+        crate::setup::save(&config, stock, None).unwrap();
+        assert!(check_grok_config(&dir).is_ok());
+        fs::write(&config, stock.replace("xai-org", "example")).unwrap();
+        assert!(check_grok_config(&dir).is_err());
+        fs::remove_file(&config).unwrap();
+        let outside = dir.join("outside");
+        crate::setup::save(&outside, stock, None).unwrap();
+        symlink(&outside, &config).unwrap();
+        assert!(check_grok_config(&dir).is_err());
+        fs::remove_dir_all(&native).unwrap();
+        symlink(&dir, &native).unwrap();
+        assert!(check_grok_config(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn only_a_claude_error_for_the_expected_session_can_report_missing_login() {

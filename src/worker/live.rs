@@ -35,7 +35,7 @@ impl Follow {
             ticket.next(&self.id);
             ticket.finish(&self.incoming, session, &mut worker.usage, &answer, 0);
             let answer = answer.ok()?;
-            if matches!(answer, Intent::Pending {}) {
+            if matches!(answer, Intent::Pending { .. }) {
                 return None;
             }
             if let Some(path) = self.incoming.receipt() {
