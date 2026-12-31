@@ -67,7 +67,7 @@ fn wait(helper: &Path, mut args: Value, legacy_until: &mut Instant) -> Result<Va
     // Older servers validate the heartbeat strictly. Retry the same cursor
     // without optional status fields, never without ordered routing.
     if let Some(report) = args["orbit"].as_object_mut() {
-        for field in ["availability", "session_seen", "update"] {
+        for field in ["availability", "session_seen", "update", "quota"] {
             report.remove(field);
         }
     }
@@ -123,6 +123,8 @@ pub fn run(
     let mut after = load_cursor(&cursor, &binding, did)?;
     let mut failures = 0;
     let mut legacy_until = Instant::now();
+    let mut meter = crate::worker::quota::Meter::default();
+    let mut report_weekly = false;
     let mut committed = after.clone();
     let mut workers = crate::worker::Workers::restore(dir, &binding, routes, &mut after)
         .context("check pending deliveries and current agent binding")?;
@@ -163,6 +165,9 @@ pub fn run(
             args["orbit"] = report.clone();
             if start >= legacy_until {
                 workers.report(host, routes.automatic, &mut args["orbit"]);
+                if report_weekly {
+                    meter.report(host, dir, &mut args["orbit"]);
+                }
                 args["orbit"]["update"] = json!(
                     runtime
                         .install
@@ -189,6 +194,7 @@ pub fn run(
             }
         };
         failures = 0;
+        report_weekly = response["report_weekly"] == true;
         handle_response(
             &response,
             did,

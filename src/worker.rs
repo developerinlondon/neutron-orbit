@@ -6,6 +6,7 @@ mod live;
 mod muse;
 pub(crate) mod openbot;
 mod process;
+pub(crate) mod quota;
 mod server;
 mod usage;
 

@@ -430,6 +430,16 @@ locks without creating files, launching helpers or contacting Core.
 Output includes the local machine name, harnesses, agent DIDs and number
 of routes. It excludes helper paths, session targets, message IDs and content.
 
+### Weekly allowance reporting
+
+When enabled for a connected agent in Core, Orbit checks the weekly allowance
+with `muse usage --json` or the Codex app-server's `account/rateLimits/read`.
+These checks run in the background without starting a model turn. Orbit sends
+only the percentage remaining and the observation and reset times with the next
+heartbeat. It checks about every five minutes, or about every minute below 10%.
+Unsupported plans, unavailable commands and missing weekly windows produce no
+reading. Use a manual reading in Core for other harnesses.
+
 ### Automatic updates
 
 From 0.1.25 the standard Orbit user service keeps one outbound connection
