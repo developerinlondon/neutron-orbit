@@ -243,6 +243,24 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
         let pending = script.replace(r#"\"reply\",\"body\":\"hello\""#, r#"\"pending\""#);
         let test = Self::delegated_fixture(host, &pending);
         test.stop_after_deferral();
+        if host == "grok" {
+            let parent = test
+                .dir
+                .join(".local/share/neutron-orbit/workers/grok/0123456789abcdef0123456789abcdef");
+            let workspace = fs::read_dir(parent)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let native = workspace.join(".grok");
+            fs::create_dir_all(&native).unwrap();
+            file(
+                &native.join("config.toml"),
+                include_str!("../src/worker/grok-default.toml"),
+                0o600,
+            );
+        }
         file(&test.dir.join("restart"), "", 0o600);
         file(
             &test.dir.join(host),

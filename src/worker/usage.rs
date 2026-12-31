@@ -148,7 +148,7 @@ impl Ticket {
     ) {
         let outcome = match answer {
             Ok(Intent::Silent {}) => "silent",
-            Ok(Intent::Pending {}) => "pending",
+            Ok(Intent::Pending { .. }) => "pending",
             Ok(Intent::Review {}) => "review",
             Ok(Intent::Reply { .. }) => "reply",
             Ok(Intent::Complete { .. }) => "complete",
