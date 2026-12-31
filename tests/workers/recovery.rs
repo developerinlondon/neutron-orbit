@@ -107,3 +107,55 @@ case "$first:$1" in"#));
         );
     }
 }
+
+fn stalled_grok_session(delegated: bool) -> (Test, PathBuf) {
+    let script = NATIVE.replace(
+        "case \"$*\" in",
+        &format!(
+            r#"case "$*" in *--resume\ {INBOX}) exec /bin/sleep 65;; esac
+case "$*" in"#
+        ),
+    );
+    let f = Test::new("grok", &script);
+    if delegated {
+        f.enable_delegation();
+        let helper = fs::read_to_string(&f.helper)
+            .unwrap()
+            .replace("auto=false; body=SECOND", "auto=true; body=SECOND");
+        file(&f.helper, &helper, 0o700);
+    } else {
+        history(&f);
+    }
+    let path = seed_map(&f, "grok", delegated);
+    // Exercise the real 45 second startup deadline plus the usual delivery allowance.
+    f.wait_for_turns_within(Duration::from_secs(57));
+    (f, path)
+}
+
+#[test]
+fn stalled_grok_resume_reopens_tool_free_chat_only() {
+    let (f, path) = stalled_grok_session(false);
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["sessions"][0]["senderDid"], "did:key:zOther");
+    assert_ne!(saved["sessions"][1]["target"], INBOX);
+    assert_eq!(
+        fs::read_to_string(f.dir.join("acks"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn stalled_grok_resume_requests_review_without_restarting_delegated_work() {
+    let (f, path) = stalled_grok_session(true);
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["sessions"][0]["target"], INBOX);
+    assert!(!f.dir.join("acks").exists());
+    assert!(!f.dir.join("frames").exists());
+    let reply: Value = serde_json::from_slice(&fs::read(f.dir.join("replies")).unwrap()).unwrap();
+    assert_eq!(reply["id"], FIRST);
+    assert_eq!(reply["input_required"], true);
+    assert_eq!(reply["kind"], "approval");
+}
