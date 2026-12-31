@@ -492,7 +492,7 @@ fn approved_helper_receives_only_json_stdin_and_a_changed_profile_fails_closed()
 [ "$#" = 3 ] && [ "$1" = call ] && [ "$3" = - ] || exit 1
 body=$(cat)
 case "$2" in
-  whoami) [ "$body" = '{}' ] && printf '{"did":"did:web:test:one","monitoring":"off"}' ;;
+  whoami) [ "$body" = '{}' ] && printf '{"did":"did:web:test:one","monitoring":"off","persona":{"public":{"pronouns":"they/them","other":"omitted"},"private":{"voice":"omitted"}}}' ;;
   catalog)
     [ "$body" = '{"category":"tools"}' ] || exit 1
     if [ -f "$HOME/mismatched" ]; then
@@ -520,6 +520,7 @@ esac
     });
     let me = approved.call("whoami", &json!({}))?;
     assert_eq!(me["monitoring"], "off");
+    assert_eq!(me["persona"], json!({"public":{"pronouns":"they/them"}}));
     assert_eq!(me["orbit"]["listener"], "running");
     assert!(me["orbit"].get("agents").is_none());
     drop(locks);
