@@ -28,9 +28,21 @@ fn response(worker: &Process, id: u64, deadline: Instant) -> Result<Value> {
 // Older clients can still use exec if initialization fails before any
 // conversation or message is supplied. Never fall back after submission.
 pub(super) fn connect(scope: &Scope<'_>, deadline: Instant) -> Option<Server> {
+    initialize(scope.dir, deadline)
+}
+
+pub(super) fn weekly_limits(dir: &std::path::Path, deadline: Instant) -> Option<Value> {
+    let mut server = initialize(dir, deadline)?;
+    let request = json!({"method":"account/rateLimits/read","id":2,"params":{}});
+    writeln!(server.pipe, "{request}").ok()?;
+    let mut reply = response(&server.worker, 2, deadline).ok()?;
+    Some(reply["result"]["rateLimits"].take())
+}
+
+fn initialize(dir: &std::path::Path, deadline: Instant) -> Option<Server> {
     let mut worker = Process::spawn(
         Command::new("codex")
-            .current_dir(scope.dir)
+            .current_dir(dir)
             .args(["app-server", "--stdio"])
             .stdin(Stdio::piped()),
     )
