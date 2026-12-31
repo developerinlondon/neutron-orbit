@@ -160,6 +160,11 @@ impl Profile {
         self.unchanged()?;
         ensure!(me["did"] == self.did, "wrong local identity");
         if name == "whoami" {
+            let pronouns = me
+                .pointer("/persona/public/pronouns")
+                .and_then(Value::as_str)
+                .filter(|s| matches!(*s, "he/him" | "she/her" | "it/its" | "they/them"))
+                .map(str::to_owned);
             me.as_object_mut()
                 .context("invalid identity")?
                 .retain(|key, _| {
@@ -179,6 +184,9 @@ impl Profile {
                             | "card_url"
                     )
                 });
+            if let Some(pronouns) = pronouns {
+                me["persona"] = json!({"public":{"pronouns":pronouns}});
+            }
             me["orbit"] = crate::status::for_agent(&self.home, &self.did);
             return Ok(me);
         }
