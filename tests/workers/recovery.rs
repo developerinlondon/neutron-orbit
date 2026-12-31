@@ -1,5 +1,40 @@
 use super::*;
 
+fn capped_grok() -> Test {
+    let f = Test::new("grok", NATIVE);
+    let refusal = json!({"isError":true,"content":[{"type":"text",
+        "text":json!({"error":"hop_limit_exceeded","status":422}).to_string()}]});
+    let helper = fs::read_to_string(&f.helper)
+        .unwrap()
+        .replace(&format!(r#"{{"id":"{SECOND}"}}"#), &refusal.to_string());
+    file(&f.helper, &helper, 0o700);
+    f
+}
+
+#[test]
+fn capped_grok_replies_stop_retrying_without_acknowledging_the_mail() {
+    let f = capped_grok();
+    f.wait_for_turns();
+    let attempts = fs::read_to_string(f.dir.join("replies")).unwrap();
+    assert_eq!(attempts.lines().count(), 2);
+    assert!(attempts.contains(FIRST) && attempts.contains(SECOND));
+    assert!(!f.dir.join("acks").exists());
+}
+
+#[test]
+fn capped_replies_keep_saved_results_without_replaying_work() {
+    let f = capped_grok();
+    f.enable_delegation();
+    let receipts =
+        [FIRST, SECOND].map(|id| f.helper.with_file_name(format!("orbit-task-{id}.json")));
+    for path in &receipts {
+        file(path, r#"{"action":"complete","body":"finished"}"#, 0o600);
+    }
+    f.wait_for_turns();
+    assert!(receipts.iter().all(|path| path.is_file()));
+    assert!(!f.dir.join("frames").exists() && !f.dir.join("acks").exists());
+}
+
 fn history(f: &Test) {
     let prior = |sender: &str, body: &str| {
         json!({"kind":"message","thread_id":THREAD,

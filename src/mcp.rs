@@ -26,6 +26,10 @@ const MAX_REQUEST: u64 = 1 << 20;
 const MAX_RESPONSE: u64 = 4 << 20;
 const SCOPED: &[&str] = &["whoami", "read", "reply", "ack"];
 
+pub(crate) fn reply_limit_reached(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<Failure>(), Some(Failure::HopLimit))
+}
+
 pub(crate) struct Profile {
     execution: crate::routes::Execution,
     openbot: Option<crate::worker::openbot::Approval>,
@@ -158,7 +162,7 @@ impl Profile {
         let mut me = self
             .invoke("whoami", &json!({}), timeout)
             .context("identity unavailable")
-            .and_then(failure::checked)?;
+            .and_then(|value| failure::checked("whoami", value))?;
         self.unchanged()?;
         ensure!(me["did"] == self.did, "wrong local identity");
         if name == "whoami" {
@@ -191,7 +195,7 @@ impl Profile {
         let result = self
             .invoke(name, args, timeout)
             .context("helper call failed")
-            .and_then(failure::checked)?;
+            .and_then(|value| failure::checked(name, value))?;
         self.unchanged()?;
         if name == "catalog" && args["category"] == "tools" {
             ensure!(result["did"] == self.did, "wrong catalog identity");
