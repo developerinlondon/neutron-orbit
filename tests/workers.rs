@@ -166,10 +166,14 @@ echo '{{"recipient":"did:key:zAgent","threadId":"{THREAD}","senderDid":"did:key:
     }
 
     fn wait_for_turns(&self) {
+        self.wait_for_turns_within(Duration::from_secs(12));
+    }
+
+    fn wait_for_turns_within(&self, budget: Duration) {
         let mut child = self.launch();
         let cursor = self.helper.with_file_name("orbit.json");
         let pending = self.helper.with_file_name("orbit-pending.json");
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + budget;
         let accepted = loop {
             // The listener commits the cursor before saving the final worker status.
             // Inbox-only notifications never create a worker queue.

@@ -21,6 +21,7 @@ use std::fs::{self, DirBuilder, File};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::sync::mpsc::RecvTimeoutError;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -755,7 +756,15 @@ impl Workers {
             delegated: grant.is_some(),
         };
         let job = match scope.launch(host, event, session, input) {
-            Err(error) if error.is::<MissingSession>() && session.is_some() => {
+            Err(error)
+                if session.is_some()
+                    && (error.is::<MissingSession>()
+                        || (host == "grok"
+                            && matches!(
+                                error.downcast_ref::<RecvTimeoutError>(),
+                                Some(RecvTimeoutError::Timeout)
+                            ))) =>
+            {
                 let Some(fresh) = crate::mcp::Incoming::read_scoped(profile, did, event)? else {
                     return Ok(None);
                 };
@@ -764,6 +773,14 @@ impl Workers {
                     fresh.0.delegation == grant,
                     "delegation changed during recovery"
                 );
+                // A stalled Grok startup does not prove a delegated task is safe to replay.
+                if host == "grok" && grant.is_some() {
+                    fresh.0.reply(
+                        "Grok could not reopen the original work session. Please check the task before retrying. Completion is unconfirmed.",
+                        true,
+                    )?;
+                    return Ok(None);
+                }
                 // prepare routes unfinished work to review if its checkpoint was lost.
                 let Some(retry) = prepare(fresh, event, None)? else {
                     return Ok(None);
