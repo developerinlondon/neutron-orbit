@@ -678,6 +678,7 @@ pub(crate) struct Incoming {
     bridge: Bridge,
     progress: Option<Duration>,
     is_reply: bool,
+    coverage_notice: Option<String>,
     pub(crate) delegation: Option<String>,
     pub(crate) task_id: Option<String>,
 }
@@ -807,6 +808,9 @@ impl Incoming {
                 profile,
                 bridge,
                 progress,
+                coverage_notice: data["untrusted_data"]["coverage"]["notice"]
+                    .as_str()
+                    .map(str::to_owned),
                 is_reply: result["message"]["in_reply_to"].as_str().is_some_and(ulid),
                 delegation,
                 task_id: result["message"]["task"]["id"]
@@ -870,6 +874,10 @@ impl Incoming {
             // A successful read of an automated answer never starts a reply loop.
             return Ok(());
         }
+        let body = match &self.coverage_notice {
+            Some(notice) if !review && !body.starts_with(notice) => format!("{notice}\n\n{body}"),
+            _ => body.to_owned(),
+        };
         let args = json!({"id":self.bridge.message,"body":body});
         self.bridge.tools("reply", &args, |name, args| {
             let mut args = args.clone();
@@ -946,7 +954,16 @@ fn content(
         subject.len() + body.len() <= 65536,
         "message too large for automatic response"
     );
-    Ok(json!({"may_reply":may_reply,"untrusted_data":{"subject":subject,"text":body}}))
+    let mut data = json!({"may_reply":may_reply,"untrusted_data":{"subject":subject,"text":body}});
+    let coverage = &message["coverage"];
+    if coverage["responder"] == did {
+        data["untrusted_data"]["coverage"] = json!({
+            "reply_as":coverage["responder_name"].as_str(),
+            "covering_for":coverage["addressed_name"].as_str(),
+            "notice":coverage["notice"].as_str().filter(|s| !s.is_empty() && s.len() <= 1024),
+        });
+    }
+    Ok(data)
 }
 
 fn start(host: &str, target: Option<&str>) -> Result<()> {

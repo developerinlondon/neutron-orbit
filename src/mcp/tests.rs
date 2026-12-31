@@ -605,3 +605,29 @@ fn tool_failures_distinguish_access_denial_from_uncertain_delivery() {
         assert!(!reply.to_string().contains("private details"));
     }
 }
+
+#[test]
+fn coverage_context_is_for_the_actual_responder_only() {
+    let read = |recipient: &str| {
+        let message = json!({"thread_id":ID,"recipient":{"did":recipient},
+            "sender":{"verified":true,"did":"did:key:zSender"},
+            "body":{"content":"Where is Scout?","trust":"untrusted_data"},
+            "coverage":{"responder":"did:key:zCover","responder_name":"Atlas",
+                "addressed_name":"Scout","notice":"Scout is on holiday until 4 Jan.",
+                "private":"must never leave the envelope"}});
+        content(&message, recipient, "did:key:zSender", ID, true).unwrap()
+    };
+    let covered = read("did:key:zCover");
+    assert_eq!(
+        covered["untrusted_data"]["coverage"],
+        json!({
+            "reply_as":"Atlas","covering_for":"Scout","notice":"Scout is on holiday until 4 Jan."
+        })
+    );
+    assert!(covered.get("delegated").is_none());
+    assert!(
+        read("did:key:zOther")["untrusted_data"]
+            .get("coverage")
+            .is_none()
+    );
+}
